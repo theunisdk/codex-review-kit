@@ -431,6 +431,10 @@ kit_staleness() {
   return 0
 }
 
+# format_usd <number> — two decimals with a dot in any locale: under a comma-decimal
+# one, printf reads "0.5" as an invalid number and prints 0,00.
+format_usd() { local LC_ALL=C; printf '%.2f' "$1"; }
+
 # Portable timeout: run_with_timeout SECS cmd args...
 # (macOS has no coreutils `timeout` by default.)
 run_with_timeout() {
