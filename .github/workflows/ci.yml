@@ -31,6 +31,9 @@ jobs:
           fi
       - name: yaml parser
         run: python3 -m pip install --quiet --break-system-packages pyyaml
+      - name: comma-decimal locale
+        if: runner.os == 'Linux'
+        run: sudo locale-gen de_DE.UTF-8
       - name: syntax gate
         run: |
           for f in scripts/*.sh scripts/lib/*.sh tests/*.sh; do bash -n "$f"; done
@@ -38,4 +41,6 @@ jobs:
         env:
           # a missing parser must fail here, not silently skip the config checks
           REVIEW_TEST_REQUIRE_YAML: "1"
+          # and a missing comma-decimal locale must fail, not skip the locale test
+          REVIEW_TEST_REQUIRE_COMMA_LOCALE: "1"
         run: ./tests/review-test.sh

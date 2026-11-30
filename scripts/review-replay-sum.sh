@@ -165,7 +165,7 @@ if [ -n "$JSON" ]; then cat "$TMP/sum.json"; exit 0; fi
   else (.records | lessons("\(.repo)#\(.pr)")) end' "$TMP/sum.json" || die "cannot print the scorecard"
 cost="$(jqq -r '.cost | [.claude_usd, .claude_calls_of_unknown_cost, .codex_tokens, .prs_of_unknown_codex_tokens] | @tsv' "$TMP/sum.json")" \
   && read -r usd cu tokens tu <<< "$cost" || die "cannot print the cost"
-printf 'review-replay-sum: cost — claude $%.2f' "$usd"
+printf 'review-replay-sum: cost — claude $%s' "$(format_usd "$usd")"
 [ "$cu" = 0 ] || printf ' + unknown for %s call(s)' "$cu"
 printf ', codex %s tokens' "$tokens"
 [ "$tu" = 0 ] || printf ' + unknown for %s PR(s)' "$tu"

@@ -2774,10 +2774,13 @@ test_install_check_reports_gate_state() {
   make_installed_spoke "$spoke"
 
   run_install_check "$spoke"
-  assert     "i1: wired config reported wired" \
-    grep -qF 'wires inheritance and both guideline mappings' "$LOG"
-  assert_not "i1: no inheritance complaint when wired" grep -q "omits 'inheritance: true'" "$LOG"
-  assert_not "i1: no mapping complaint when wired" grep -q 'has no knowledge_base' "$LOG"
+  if have_yaml_parser; then
+    assert     "i1: wired config reported wired" \
+      grep -qF 'wires inheritance and both guideline mappings' "$LOG"
+    assert_not "i1: no inheritance complaint when wired" grep -q "omits 'inheritance: true'" "$LOG"
+    assert_not "i1: no mapping complaint when wired" grep -q 'has no knowledge_base' "$LOG"
+  elif require_yaml_parser; then fail "i1: python3 yaml module required (REVIEW_TEST_REQUIRE_YAML=1) but missing"
+  else skip_test "i1: python3 yaml module not installed"; fi
 
   # absent entirely — advisory, since a repo may deliberately not use CodeRabbit
   mv "$spoke/.coderabbit.yaml" "$spoke/held.yaml"
@@ -2810,6 +2813,11 @@ test_install_check_reports_gate_state() {
 # missing config stays advisory — declining to use CodeRabbit is a choice.
 test_install_check_fails_on_unwired_gate() {
   local spoke="$WORK/i6-spoke" rc
+  if ! have_yaml_parser; then
+    if require_yaml_parser; then fail "i6: python3 yaml module required (REVIEW_TEST_REQUIRE_YAML=1) but missing"
+    else skip_test "i6: python3 yaml module not installed"; fi
+    return
+  fi
   make_installed_spoke "$spoke"
   run_install_full "$spoke"
 
@@ -4787,6 +4795,36 @@ test_replay_silent_failures_are_failures() {
     sh -c '[ "$2" -eq 0 ] && jq -e ".counts.caught == 99" "$3/record.json" && grep -qF "aggregate — replayed 2 / incomplete 0 / skipped 0 / failed 0 — caught 2 / " "$1"' _ "$LOG" "$rc" "$rec"
 }
 
+# A comma-decimal locale (en_ZA, de_DE) must not reach a cost: printf there reads
+# jq's 0.5 as an invalid number and prints 0,00.
+comma_locale() { # the first installed locale that prints 1,0 for 1.0
+  local l
+  for l in en_ZA.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 nl_NL.UTF-8 af_ZA.UTF-8; do
+    [ "$(LC_ALL="$l" bash -c 'printf "%.1f" 1' 2>/dev/null)" = "1,0" ] && { printf '%s\n' "$l"; return 0; }
+  done
+  return 1
+}
+test_replay_cost_in_a_comma_locale() {
+  local loc out
+  if ! loc="$(comma_locale)"; then
+    if [ "${REVIEW_TEST_REQUIRE_COMMA_LOCALE:-0}" = 1 ]; then fail "rl: a comma-decimal locale required (REVIEW_TEST_REQUIRE_COMMA_LOCALE=1) but none is installed"
+    else skip_test "rl: no comma-decimal locale installed"; fi
+    return
+  fi
+  replay_fixture rl
+  LC_ALL="$loc" run_replay 1
+  assert "rl: under $loc a PR's cost keeps its value and a dot" \
+    grep -qE '^review-replay: replayed — PR #1 .* · cost claude \$0\.50, codex 1234 tokens' "$LOG"
+  assert "rl: … and so does the run's" \
+    grep -qxF 'review-replay: cost — claude $0.50, codex 1234 tokens, failed and skipped PRs included' "$LOG"
+  assert_not "rl: … with no printf error" grep -q 'invalid number' "$LOG"
+  out="$WORK/rl.sum"
+  LC_ALL="$loc" bash "$RHUB/scripts/review-replay-sum.sh" "$(last_run)" > "$out" 2>&1
+  assert "rl: … and review-replay-sum's" \
+    grep -qxF 'review-replay-sum: cost — claude $0.50, codex 1234 tokens, failed and skipped PRs included' "$out"
+  assert_not "rl: … with no printf error" grep -q 'invalid number' "$out"
+}
+
 # A hub clone behind its remote must not replay its old kit as today's.
 # The pilot's lenses ran git log --all and git diff HEAD origin/main, and one saw the PR's
 # merged fix. A lens and the adjudicator reach the reviewed commit's history and nothing past it.
@@ -6118,6 +6156,7 @@ run_tests \
   test_replay_lenses_cannot_reach_later_history \
   test_replay_keeps_transcripts_and_denials \
   test_replay_sum_across_spokes \
+  test_replay_cost_in_a_comma_locale \
   test_replay_refuses_a_stale_kit \
   test_replay_docs_post_nothing \
   test_review_warns_when_hook_unwired \

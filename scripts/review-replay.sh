@@ -660,7 +660,7 @@ N_COST_UNKNOWN=0; N_TOKENS_UNKNOWN=0; RECENT_JSON=null; DENIALS="{}"
 N_DENIED=0; N_PRS_DENIED=0; N_DENIALS_UNKNOWN=0
 # cost_of <usd> <calls of unknown cost> <tokens or "unknown">
 cost_of() {
-  printf 'claude $%.2f' "$1"
+  printf 'claude $%s' "$(format_usd "$1")"
   [ "$2" = 0 ] || printf ' + unknown for %s call(s)' "$2"
   if [ "$3" = unknown ]; then printf ', codex tokens unknown'; else printf ', codex %s tokens' "$3"; fi
 }
