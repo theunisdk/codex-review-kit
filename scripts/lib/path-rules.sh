@@ -342,8 +342,8 @@ for path, text, alts in rules:
 
 if hits:
     with open(section, "w", encoding="utf-8", errors="surrogateescape") as out:
-        out.write("## Path-scoped house rules (`%s` `reviews.path_instructions` - CodeRabbit grades "
-                  "the matching files against these; a violation in a matching file is a finding "
+        out.write("## Path-scoped house rules (`%s` `reviews.path_instructions` - house rules for "
+                  "the matching files; a violation in a matching file is a finding "
                   "for every lens)\n" % cfg)
         for path, text, matched in hits:
             shown = ", ".join("`%s`" % f for f in matched[:10])

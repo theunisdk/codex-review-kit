@@ -131,14 +131,7 @@ coderabbit_declared() {
     if [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
     # gawk skips a directory and exits as if the file were empty
     [ -f "$f" ] && [ -r "$f" ] || { CR_DECL_BAD="$f"; continue; }
-    # a BEGIN marker with no END hides nothing: a line held after it counts at EOF
-    awk '!fence && /^[[:space:]]*(```|~~~)/ { match($0, /`+|~+/); fence = substr($0, RSTART, RLENGTH); next }
-      fence && $0 ~ "^[[:space:]]*" fence "+[[:space:]]*$" { fence = ""; next }
-      fence { next }
-      /^[[:space:]]*<!-- BEGIN codex-review-kit -->[[:space:]]*$/ { blk = 1; held = 0; next }
-      blk && /^[[:space:]]*<!-- END codex-review-kit -->[[:space:]]*$/ { blk = 0; held = 0; next }
-      /^CodeRabbit: none[[:space:]]*$/ { if (blk) held = 1; else m = 1 }
-      END { exit !(m || held) }' "$f" 2>/dev/null
+    _cr_declares "$f"
     case $? in
       0) [ -n "$CR_DECL_FILE" ] || CR_DECL_FILE="$f" ;;
       1) ;;
@@ -148,6 +141,59 @@ coderabbit_declared() {
   [ -z "$CR_DECL_FILE" ] || return 0
   [ -z "$CR_DECL_BAD" ] || return 2
   return 1
+}
+# _cr_declares <file> — 0 when it holds the declaration, 1 when not, >1 when awk failed.
+# A BEGIN marker with no END hides nothing: a line held after it counts at EOF.
+_cr_declares() {
+  awk '!fence && /^[[:space:]]*(```|~~~)/ { match($0, /`+|~+/); fence = substr($0, RSTART, RLENGTH); next }
+    fence && $0 ~ "^[[:space:]]*" fence "+[[:space:]]*$" { fence = ""; next }
+    fence { next }
+    /^[[:space:]]*<!-- BEGIN codex-review-kit -->[[:space:]]*$/ { blk = 1; held = 0; next }
+    blk && /^[[:space:]]*<!-- END codex-review-kit -->[[:space:]]*$/ { blk = 0; held = 0; next }
+    /^CodeRabbit: none[[:space:]]*$/ { if (blk) held = 1; else m = 1 }
+    END { exit !(m || held) }' "$1" 2>/dev/null
+}
+
+# The one line every caller prints for whether CodeRabbit gates this repo's PRs.
+# Run from the repo root. Returns 0 CodeRabbit is the gate, 3 the repo declares
+# CodeRabbit: none, 1 unknown (a file that could declare it cannot be read).
+coderabbit_status() {
+  coderabbit_declared
+  case $? in
+    0) echo "review-coderabbit: none — $CR_DECL_FILE declares CodeRabbit: none, so the adjudicated /review verdict on the PR's head is the only gate"; return 3 ;;
+    1) echo "review-coderabbit: in use — no root AGENTS.md or CLAUDE.md declares CodeRabbit: none, so CodeRabbit is the final gate on the PR"; return 0 ;;
+    *) echo "review-coderabbit: unknown — $CR_DECL_BAD cannot be read, so whether this repo declares CodeRabbit: none is unknown"; return 1 ;;
+  esac
+}
+
+# Append the declaration to the root AGENTS.md, creating it with a heading when
+# missing. Run from the repo root. The line is checked before it is written: a
+# file whose fence never closes would swallow it. Returns 0 when the repo
+# declares afterwards (CR_DECL_DONE: present or written, CR_DECL_FILE: where), 1
+# with CR_DECL_WHY when it does not.
+declare_no_coderabbit() {
+  local f=AGENTS.md tmp line eol rc
+  CR_DECL_DONE=""; CR_DECL_WHY=""
+  coderabbit_declared; rc=$?
+  [ "$rc" -ne 0 ] || { CR_DECL_DONE=present; return 0; }
+  [ "$rc" -ne 2 ] || { CR_DECL_WHY="$CR_DECL_BAD cannot be read, so whether this repo already declares CodeRabbit: none is unknown"; return 1; }
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    printf '# AGENTS\n\nCodeRabbit: none\n' > "$f" 2>/dev/null \
+      || { CR_DECL_WHY="cannot create $f"; return 1; }
+  else
+    eol=$'\n'
+    ! head -n 1 "$f" | grep -q $'\r$' || eol=$'\r\n'
+    line="${eol}CodeRabbit: none$eol"
+    tmp="$(mktemp)" || { CR_DECL_WHY="no temp file to check $f with"; return 1; }
+    if ! { cat "$f" && printf '%s' "$line"; } > "$tmp" 2>/dev/null; then
+      rm -f "$tmp"; CR_DECL_WHY="cannot read $f"; return 1
+    fi
+    _cr_declares "$tmp"; rc=$?; rm -f "$tmp"
+    [ "$rc" -eq 0 ] || { CR_DECL_WHY="a line appended to $f would not declare it (a code fence that never closes swallows it) — add the line by hand above the fence"; return 1; }
+    printf '%s' "$line" >> "$f" 2>/dev/null || { CR_DECL_WHY="cannot write $f"; return 1; }
+  fi
+  coderabbit_declared && { CR_DECL_DONE=written; return 0; }
+  CR_DECL_WHY="wrote the line to $f, but the repo still does not declare CodeRabbit: none"; return 1
 }
 
 # Copy the verdicts into the clone's review history: under the git common dir, so

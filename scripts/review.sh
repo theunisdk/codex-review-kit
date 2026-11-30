@@ -14,9 +14,11 @@
 #   ./scripts/review.sh --lenses security,contracts
 #   ./scripts/review.sh --effort medium --confidence 0.7
 #   ./scripts/review.sh --archive-verdicts       # file the verdicts in the review history
+#   ./scripts/review.sh --coderabbit             # one line: does CodeRabbit gate this repo?
 #
 # Exit codes: 0 ok · 1 setup/runtime error · 2 findings at/above --fail-on
 #   --archive-verdicts: 0 archived · 1 not archived · 3 no verdict file
+#   --coderabbit: 0 CodeRabbit gates PRs · 3 the repo declares CodeRabbit: none · 1 unknown
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
@@ -33,6 +35,10 @@ cd "$REPO_ROOT" || exit 1
 if [ "${1:-}" = --archive-verdicts ]; then
   [ $# -eq 1 ] || die "--archive-verdicts takes no other argument"
   archive_verdicts_now; exit
+fi
+if [ "${1:-}" = --coderabbit ]; then
+  [ $# -eq 1 ] || die "--coderabbit takes no other argument"
+  coderabbit_status; exit
 fi
 
 # --- defaults (override in .review/config.sh or via flags) -----------------

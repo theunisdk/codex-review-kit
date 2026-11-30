@@ -4,16 +4,28 @@
 #
 # Idempotent and non-destructive: it never overwrites an existing config, and in
 # AGENTS.md and CLAUDE.md it touches nothing outside the kit's managed block,
-# which it appends when missing and rewrites when its text is out of date.
+# which it appends when missing and rewrites when its text is out of date —
+# apart from the `CodeRabbit: none` line --no-coderabbit appends to AGENTS.md.
 # Safe to re-run after a git pull and safe to run on every machine you work from.
 #
-#   ./scripts/review-install.sh            # install
-#   ./scripts/review-install.sh --check    # verify only, change nothing
+#   ./scripts/review-install.sh                  # install
+#   ./scripts/review-install.sh --check          # verify only, change nothing
+#   ./scripts/review-install.sh --no-coderabbit  # a repo without CodeRabbit: also
+#                                                # write `CodeRabbit: none` to the
+#                                                # root AGENTS.md (with --check:
+#                                                # fail unless it is declared)
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
-CHECK_ONLY=0
-[ "${1:-}" = "--check" ] && CHECK_ONLY=1
+CHECK_ONLY=0; NO_CODERABBIT=0
+for arg in "$@"; do
+  case "$arg" in
+    --check)         CHECK_ONLY=1 ;;
+    --no-coderabbit) NO_CODERABBIT=1 ;;
+    -h|--help)       sed -n '2,17p' "$0"; exit 0 ;;
+    *) echo "error: unknown argument '$arg' — see --help" >&2; exit 64 ;;
+  esac
+done
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
   echo "error: run this from inside the git repository you want to install into" >&2
@@ -229,6 +241,16 @@ fi
 
 # --- 6. agent pointer files ------------------------------------------------
 hdr "Agent instruction files"
+decl_failed=0
+if [ "$NO_CODERABBIT" -eq 1 ]; then
+  if [ "$CHECK_ONLY" -eq 1 ]; then
+    coderabbit_declared || no "--no-coderabbit, but no root AGENTS.md or CLAUDE.md declares CodeRabbit: none — run ./scripts/review-install.sh --no-coderabbit"
+  elif declare_no_coderabbit; then
+    [ "$CR_DECL_DONE" = present ] || ok "wrote CodeRabbit: none to $CR_DECL_FILE"
+  else
+    no "could not declare CodeRabbit: none: $CR_DECL_WHY"; decl_failed=1
+  fi
+fi
 coderabbit_declared; cr_decl=$?
 block() {
   cat <<EOF
@@ -309,6 +331,8 @@ rewrite_block() {
 }
 if [ "$cr_decl" -eq 2 ]; then
   no "cannot read $CR_DECL_BAD, so whether this repo declares CodeRabbit: none is unknown — review blocks left as they are; fix its permissions and re-run"
+elif [ "$decl_failed" -eq 1 ]; then
+  skip "review blocks left as they are until the declaration is in place"
 else
   [ "$cr_decl" -ne 0 ] || skip "$CR_DECL_FILE declares CodeRabbit: none — the review block names the /review verdict as the gate"
   for f in AGENTS.md CLAUDE.md; do

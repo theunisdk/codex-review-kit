@@ -18,13 +18,18 @@
 #   repo-owned (never):    .review/rubric.md, config.sh, learnings.md,
 #                          prompts.local/, analyzers.local.sh, and the root
 #                          .coderabbit.yaml (seeded only when the repo has no
-#                          CodeRabbit config in any supported spelling), and
+#                          CodeRabbit config in any supported spelling and does
+#                          not declare `CodeRabbit: none`), and
 #                          .github/workflows/review-kit-sync.yml (seeded unless
 #                          .review/config.sh sets KIT_SYNC_ACTION=0)
 #
 #   ./scripts/review-update.sh                   # install the latest release
 #   ./scripts/review-update.sh --init            # also seed repo-owned files that
 #                                                # are missing, from templates/
+#   ./scripts/review-update.sh --init --no-coderabbit
+#                                                # a repo without CodeRabbit: write
+#                                                # `CodeRabbit: none` to the root
+#                                                # AGENTS.md and seed no .coderabbit.yaml
 #   ./scripts/review-update.sh --local           # install a local hub clone's
 #                                                # working tree — UNRELEASED
 #   ./scripts/review-update.sh --latest-release  # print the latest release tag
@@ -76,18 +81,19 @@ release_at() {
     END { for (n in c) if (c[n] == want) print n }' | latest_tag
 }
 
-INIT=0; LOCAL=0
+INIT=0; LOCAL=0; NO_CODERABBIT=0
 for arg in "$@"; do
   case "$arg" in
     --init)  INIT=1 ;;
     --local) LOCAL=1 ;;
+    --no-coderabbit) NO_CODERABBIT=1 ;;
     --latest-release)
       [ "$#" = 1 ] || { echo "error: --latest-release takes no other arguments" >&2; exit 64; }
       list_tags || exit 1
       LATEST="$(printf '%s\n' "$TAGS" | latest_tag)"
       [ -n "$LATEST" ] || { echo "error: no release tag found on $KIT_GIT_URL" >&2; exit 2; }
       echo "$LATEST"; exit 0 ;;
-    -h|--help) sed -n '2,43p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,48p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "error: unknown argument '$arg' — see --help" >&2; exit 64 ;;
   esac
 done
@@ -155,6 +161,9 @@ else
 fi
 [ -f "$KIT/scripts/review.sh" ] || {
   echo "error: '$KIT' does not look like the kit (no scripts/review.sh)" >&2; exit 1; }
+[ "$NO_CODERABBIT" = 0 ] || grep -q '^declare_no_coderabbit()' "$KIT/scripts/lib/common.sh" || {
+  echo "error: the kit at ${KIT_REF:-$KIT} predates --no-coderabbit — install a newer release, or add the line \`CodeRabbit: none\` to AGENTS.md by hand" >&2
+  exit 1; }
 
 if [ -n "$TMP_CLONE" ]; then
   KIT_SHOW="$KIT_GIT_URL"
@@ -219,6 +228,25 @@ cp "$KIT"/REVIEW.md "$KIT"/OPERATING.md .
 chmod +x scripts/review.sh scripts/review-install.sh scripts/review-update.sh \
          scripts/make-plugin.sh .githooks/pre-push
 
+# --- declare no CodeRabbit ---------------------------------------------------
+# The library just synced owns the declaration's format. A release before it
+# has no coderabbit_declared, which reads as "not declared".
+cr_decl=1
+if [ "$NO_CODERABBIT" = 1 ]; then
+  cr_out="$( (set +eu; . scripts/lib/common.sh && declare_no_coderabbit \
+    && printf '%s %s' "$CR_DECL_DONE" "$CR_DECL_FILE" || { printf '%s' "$CR_DECL_WHY"; exit 1; }) )" || {
+    echo "error: could not declare CodeRabbit: none: $cr_out" >&2; exit 1; }
+  case "$cr_out" in
+    written\ *) echo "wrote CodeRabbit: none to ${cr_out#written }" >&2 ;;
+    *)          echo "note: ${cr_out#present } already declares CodeRabbit: none" >&2 ;;
+  esac
+  cr_decl=0
+elif [ "$INIT" = 1 ]; then
+  cr_decl="$( (set +eu; . scripts/lib/common.sh >/dev/null 2>&1
+    type coderabbit_declared >/dev/null 2>&1 || { echo 1; exit 0; }
+    coderabbit_declared >/dev/null 2>&1; echo $?) )" || cr_decl=1
+fi
+
 # --- seed repo-owned files on --init ---------------------------------------
 if [ "$INIT" = 1 ]; then
   mkdir -p .review/prompts.local
@@ -238,6 +266,12 @@ if [ "$INIT" = 1 ]; then
            coderabbit.yaml coderabbit.yml; do
     [ -f "$f" ] && { seed_gate=0; break; }
   done
+  case "$cr_decl" in
+    0) [ "$seed_gate" = 0 ] || echo "note: .coderabbit.yaml not seeded — this repo declares CodeRabbit: none" >&2
+       seed_gate=0 ;;
+    1) ;;
+    *) [ "$seed_gate" = 0 ] || echo "warn: AGENTS.md or CLAUDE.md cannot be read to look for CodeRabbit: none — seeding .coderabbit.yaml as for a CodeRabbit repo" >&2 ;;
+  esac
   [ "$seed_gate" = 1 ] && cp "$KIT/templates/coderabbit.yaml" .coderabbit.yaml
 
   # The weekly job that opens a PR for each new release. The schedule is spread

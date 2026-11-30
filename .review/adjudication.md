@@ -185,9 +185,15 @@ archive step did not exit 0, put its `review-archive:` lines first: the verdict
 is not in the review history, and `/review-postmortem` and `/review-tune` will
 not find it once the worktree is gone.
 
-CodeRabbit still runs as the final gate on the PR. The goal is for it to find
-nothing, not to substitute for it. In a repo that declares `CodeRabbit: none`
-there is no later gate: this verdict, on the head commit, is the gate.
+What gates the PR after this verdict depends on the repo, and
+`./scripts/review.sh --coderabbit` prints which:
+
+- **`in use`:** CodeRabbit still runs as the final gate on the PR. The goal is
+  for it to find nothing, not to substitute for it.
+- **`none`:** the repo declares `CodeRabbit: none`, and this verdict is the
+  only gate. Nothing reviews the PR after it. It gates only the commit its
+  header names, so a PR whose head moved past that commit needs a new verdict
+  before it merges.
 
 ## Replay mode
 

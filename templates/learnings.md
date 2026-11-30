@@ -5,7 +5,8 @@ Two kinds of entry:
   SUPPRESS — a class of finding this repo does not want. Added by /review-tune
              when the same rejection reason recurs.
   WATCH    — a class of defect that reached CodeRabbit or production because the
-             local pass missed it. Added by /review-postmortem.
+             local pass missed it. Added by /review-postmortem, or by hand in
+             a repo that declares CodeRabbit: none.
 
 Keep entries short and specific. Prune anything stale. If this file grows past
 roughly 60 lines it is diluting every prompt — consolidate.
