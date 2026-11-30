@@ -244,7 +244,12 @@ hdr "Agent instruction files"
 decl_failed=0
 if [ "$NO_CODERABBIT" -eq 1 ]; then
   if [ "$CHECK_ONLY" -eq 1 ]; then
-    coderabbit_declared || no "--no-coderabbit, but no root AGENTS.md or CLAUDE.md declares CodeRabbit: none — run ./scripts/review-install.sh --no-coderabbit"
+    coderabbit_declared
+    case $? in
+      0) ;;
+      2) no "--no-coderabbit, but $CR_DECL_BAD cannot be read, so whether this repo declares CodeRabbit: none is unknown" ;;
+      *) no "--no-coderabbit, but no root AGENTS.md or CLAUDE.md declares CodeRabbit: none — run ./scripts/review-install.sh --no-coderabbit" ;;
+    esac
   elif declare_no_coderabbit; then
     [ "$CR_DECL_DONE" = present ] || ok "wrote CodeRabbit: none to $CR_DECL_FILE"
   else

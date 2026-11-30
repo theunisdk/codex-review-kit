@@ -12,8 +12,8 @@ Two mechanisms, one you already own and one you run deliberately.
 
 In a repo that declares `CodeRabbit: none` there is no CodeRabbit review to
 score against. `/review-postmortem` stops with `no-coderabbit` and records
-nothing, so this scorecard ends at the last PR CodeRabbit reviewed. The fire
-drills below are what proves the pipeline there.
+nothing, so this scorecard ends with the last postmortem run before the line
+landed. The fire drills below are what proves the pipeline there.
 
 After CodeRabbit reviews each PR, run `/review-postmortem <PR>`. It yields
 `caught N / missed M / rejected-wrongly R / noise X / unscored U`, with
@@ -58,10 +58,10 @@ replayed on the commit CodeRabbit first reviewed: today's kit (`--kit-ref`,
 default the hub's `main`) over that commit's repo-owned files. A `--kit-ref`
 branch behind its remote is refused, so a stale hub clone cannot replay an
 old kit as today's. Missing files come from the spoke's default branch. The
-record names the source of each. A spoke that declares `CodeRabbit: none`
-replays only PRs CodeRabbit reviewed before the line landed. A run that
-scores none of them ends on `review-replay: no-coderabbit` and exits 3, with
-no scorecard: an all-zero one would read as a clean run.
+record names the source of each. In a spoke that declares `CodeRabbit: none`
+it still replays a PR CodeRabbit reviewed. A run in which no PR failed and
+none was scored ends on `review-replay: no-coderabbit` and exits 3, with no
+scorecard: an all-zero one would read as a clean run.
 
 Read a replay differently from a live postmortem:
 

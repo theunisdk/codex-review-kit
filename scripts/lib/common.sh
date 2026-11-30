@@ -142,16 +142,17 @@ coderabbit_declared() {
   [ -z "$CR_DECL_BAD" ] || return 2
   return 1
 }
-# _cr_declares <file> — 0 when it holds the declaration, 1 when not, >1 when awk failed.
-# A BEGIN marker with no END hides nothing: a line held after it counts at EOF.
+# _cr_declares <file> [strict] — 0 when it holds the declaration, 1 when not, >1 when
+# awk failed. A BEGIN marker with no END hides nothing: a line held after it counts
+# at EOF, unless strict, since an END added below would hide it.
 _cr_declares() {
-  awk '!fence && /^[[:space:]]*(```|~~~)/ { match($0, /`+|~+/); fence = substr($0, RSTART, RLENGTH); next }
+  awk -v strict="${2:-}" '!fence && /^[[:space:]]*(```|~~~)/ { match($0, /`+|~+/); fence = substr($0, RSTART, RLENGTH); next }
     fence && $0 ~ "^[[:space:]]*" fence "+[[:space:]]*$" { fence = ""; next }
     fence { next }
     /^[[:space:]]*<!-- BEGIN codex-review-kit -->[[:space:]]*$/ { blk = 1; held = 0; next }
     blk && /^[[:space:]]*<!-- END codex-review-kit -->[[:space:]]*$/ { blk = 0; held = 0; next }
     /^CodeRabbit: none[[:space:]]*$/ { if (blk) held = 1; else m = 1 }
-    END { exit !(m || held) }' "$1" 2>/dev/null
+    END { exit !(m || (held && strict == "")) }' "$1" 2>/dev/null
 }
 
 # The one line every caller prints for whether CodeRabbit gates this repo's PRs.
@@ -168,7 +169,7 @@ coderabbit_status() {
 
 # Append the declaration to the root AGENTS.md, creating it with a heading when
 # missing. Run from the repo root. The line is checked before it is written: a
-# file whose fence never closes would swallow it. Returns 0 when the repo
+# fence or kit block that never closes would swallow it. Returns 0 when the repo
 # declares afterwards (CR_DECL_DONE: present or written, CR_DECL_FILE: where), 1
 # with CR_DECL_WHY when it does not.
 declare_no_coderabbit() {
@@ -178,7 +179,7 @@ declare_no_coderabbit() {
   [ "$rc" -ne 0 ] || { CR_DECL_DONE=present; return 0; }
   [ "$rc" -ne 2 ] || { CR_DECL_WHY="$CR_DECL_BAD cannot be read, so whether this repo already declares CodeRabbit: none is unknown"; return 1; }
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then
-    printf '# AGENTS\n\nCodeRabbit: none\n' > "$f" 2>/dev/null \
+    { printf '# AGENTS\n\nCodeRabbit: none\n' > "$f"; } 2>/dev/null \
       || { CR_DECL_WHY="cannot create $f"; return 1; }
   else
     eol=$'\n'
@@ -188,9 +189,9 @@ declare_no_coderabbit() {
     if ! { cat "$f" && printf '%s' "$line"; } > "$tmp" 2>/dev/null; then
       rm -f "$tmp"; CR_DECL_WHY="cannot read $f"; return 1
     fi
-    _cr_declares "$tmp"; rc=$?; rm -f "$tmp"
-    [ "$rc" -eq 0 ] || { CR_DECL_WHY="a line appended to $f would not declare it (a code fence that never closes swallows it) — add the line by hand above the fence"; return 1; }
-    printf '%s' "$line" >> "$f" 2>/dev/null || { CR_DECL_WHY="cannot write $f"; return 1; }
+    _cr_declares "$tmp" strict; rc=$?; rm -f "$tmp"
+    [ "$rc" -eq 0 ] || { CR_DECL_WHY="a line appended to $f would not declare it (it would land in a code fence or kit block that never closes) — add the line by hand above it"; return 1; }
+    { printf '%s' "$line" >> "$f"; } 2>/dev/null || { CR_DECL_WHY="cannot write $f"; return 1; }
   fi
   coderabbit_declared && { CR_DECL_DONE=written; return 0; }
   CR_DECL_WHY="wrote the line to $f, but the repo still does not declare CodeRabbit: none"; return 1

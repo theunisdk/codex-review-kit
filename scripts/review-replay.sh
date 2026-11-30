@@ -25,8 +25,8 @@
 #
 # One line per PR — replayed / incomplete — <why> / skipped — <reason> /
 # failed — <step>: <error> — then an aggregate scorecard. A spoke that declares
-# `CodeRabbit: none` replays only PRs CodeRabbit reviewed before; when none was
-# scored, the run ends on a no-coderabbit line instead of an empty scorecard.
+# `CodeRabbit: none` still replays PRs CodeRabbit reviewed; when no PR failed and
+# none was scored, the run ends on a no-coderabbit line instead of an empty scorecard.
 # Exit: 0 no PR failed or is incomplete · 1 one did · 3 no-coderabbit · 64 usage
 # ---------------------------------------------------------------------------
 set -uo pipefail
@@ -35,7 +35,7 @@ HUB="$(cd "$(dirname "$0")/.." && pwd -P)"
 # shellcheck source=lib/common.sh
 . "$HUB/scripts/lib/common.sh"
 
-usage() { sed -n '2,32p' "$0" >&2; exit 64; }
+usage() { sed -n '2,30p' "$0" >&2; exit 64; }
 
 SPOKE=""; PRS=""; RECENT=""; LIMIT=5; KIT_REF=main; REPO=""; MODEL=""; BUDGET=5; REVIEW_ARGS=""
 SCAN=100; CLAUDE_TIMEOUT=1800; REVIEW_TIMEOUT=3600; NET_TIMEOUT=300
@@ -49,7 +49,7 @@ while [ $# -gt 0 ]; do
     --model)         MODEL="${2:-}"; shift ;;
     --claude-budget) BUDGET="${2:-}"; shift ;;
     --no-analyzers)  REVIEW_ARGS="--no-analyzers" ;;
-    -h|--help)       sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help)       sed -n '2,30p' "$0"; exit 0 ;;
     -*)              echo "error: unknown flag: $1" >&2; usage ;;
     *)               if [ -z "$SPOKE" ]; then SPOKE="$1"
                      else
@@ -271,7 +271,7 @@ CR_LINE="$(cd "$SPOKE" && coderabbit_status)"; CR_RC=$?
 case "$CR_RC" in
   0) ;;
   3) CR_FILE="$(cd "$SPOKE" && coderabbit_declared >/dev/null; printf '%s' "$CR_DECL_FILE")"
-     say_note "$CR_FILE declares CodeRabbit: none, so only PRs CodeRabbit reviewed before can be scored" ;;
+     say_note "$CR_FILE declares CodeRabbit: none, so only PRs CodeRabbit reviewed can be scored" ;;
   *) die_run "${CR_LINE:-cannot tell whether the spoke declares CodeRabbit: none} — fix it and re-run" ;;
 esac
 
@@ -754,10 +754,11 @@ fi
 # --- aggregate -------------------------------------------------------------
 AGG="$RUN_DIR/aggregate.json"
 N_SCORED=$((N_REPLAYED + N_INCOMPLETE))
-if [ "$CR_RC" = 3 ] && [ "$N_SCORED" = 0 ]; then
+if [ "$CR_RC" = 3 ] && [ "$N_SCORED" = 0 ] && [ "$N_FAILED" = 0 ]; then
   say "review-replay: no-coderabbit — $CR_FILE declares CodeRabbit: none, and no PR here was scored against a CodeRabbit review, so this run has no scorecard"
+  [ -z "$SUMMARY_LOST" ] || die "cannot write every line to $SUMMARY, so the run record is incomplete"
   RUN_DONE=1
-  [ "$N_FAILED" = 0 ] || exit 1
+  printf 'review-replay: run record — %s\n' "$RUN_DIR"
   exit 3
 fi
 i=0; : > "$RUN_TMP/records.all" || die_run "cannot read the records back"

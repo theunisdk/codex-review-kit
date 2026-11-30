@@ -18,18 +18,19 @@ if it cannot. Pass `--local` only to install the clone's working tree instead
 (unreleased hub changes, recorded as `unreleased`). Pull the clone first: an
 updater from before v1.3.0 installs the clone's working tree whatever you pass.
 
+Settle first whether the repo uses CodeRabbit. A CodeRabbit config at the root,
+or reviews by `coderabbitai[bot]` on its recent PRs, means it does; with neither,
+ask the user. A repo without it passes `--no-coderabbit` to both the updater and
+the installer in whichever block below you run. The updater then writes the line
+`CodeRabbit: none` to the root `AGENTS.md`, before it syncs anything, and seeds
+no `.coderabbit.yaml`; the installer's pointer block names the `/review` verdict
+as the gate.
+
 ```bash
 git -C ~/dev/private/codex-review-kit pull --ff-only \
   && bash ~/dev/private/codex-review-kit/scripts/review-update.sh --init
 ./scripts/review-install.sh     # per-machine setup (profile, hooks, pointers)
 ```
-
-Settle first whether the repo uses CodeRabbit. A CodeRabbit config at the root,
-or reviews by `coderabbitai[bot]` on its recent PRs, means it does; with neither,
-ask the user. A repo without it passes `--no-coderabbit` to both the updater and
-the installer, in this block or the one below. The updater then writes the line
-`CodeRabbit: none` to the root `AGENTS.md` and seeds no `.coderabbit.yaml`, and
-the installer's pointer block names the `/review` verdict as the gate.
 
 Without a clone, fetch the hub's latest release tag. Never `main`: it is a
 mutable branch, the next line executes what it fetched as you, and anything
@@ -130,12 +131,13 @@ only when a diff touches them).
 
 ## 6 — The PR gate: `.coderabbit.yaml`, or none
 
-Run `./scripts/review.sh --coderabbit` and read its one line. `none` (exit 3)
-means the repo declares `CodeRabbit: none`, and the adjudicated `/review` verdict
-is the PR gate: skip the gate wiring below. Keep a `.coderabbit.yaml` there only
-if its `reviews.path_instructions` should reach the lenses. `unknown` (exit 1)
-names a file that cannot be read: fix it before going on. `in use` (exit 0)
-means CodeRabbit is the gate: wire it as below.
+Run `./scripts/review.sh --coderabbit` and read its `review-coderabbit:` line.
+`none` means the repo declares `CodeRabbit: none`, and the adjudicated `/review`
+verdict is the PR gate: skip the gate wiring below. Keep a `.coderabbit.yaml`
+there only if its `reviews.path_instructions` should reach the lenses.
+`unknown` names a file that cannot be read: fix it before going on, and so for
+no line at all, which means the command itself failed. `in use` means
+CodeRabbit is the gate: wire it as below.
 
 **First check which case you are in.** `--init` seeds `.coderabbit.yaml` only
 when the repo has no CodeRabbit config at all; it deliberately leaves an

@@ -194,6 +194,9 @@ What gates the PR after this verdict depends on the repo, and
   only gate. Nothing reviews the PR after it. It gates only the commit its
   header names, so a PR whose head moved past that commit needs a new verdict
   before it merges.
+- **`unknown`, or no `review-coderabbit:` line:** which gate applies is not
+  known. Say so in the report and name the file it could not read; do not
+  call the PR gated until it is fixed and the line reads `in use` or `none`.
 
 ## Replay mode
 

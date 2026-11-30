@@ -156,10 +156,11 @@ synced files whose local edits the sync overwrote, lifts each skipped release's
 In a repo that declares `CodeRabbit: none` the sync PR body says nothing about
 CodeRabbit. Elsewhere it carries `@coderabbitai ignore`, so CodeRabbit skips it and
 spends none of the account's hourly review quota. A sync changes only synced
-files, which CodeRabbit already reviewed in the hub PRs that shipped them;
+files, which the hub's own review gate already reviewed in the hub PRs that
+shipped them;
 repo-owned files (rubric, learnings, `.coderabbit.yaml`, `config.sh`,
 `analyzers.local.sh`, the sync workflow) never change in a sync. The hub review
-graded the kit against the hub's `path_instructions`, not the spoke's, so the
+graded the kit against the hub's rules, not the spoke's `path_instructions`, so the
 human who merges the sync PR is the remaining check, and commits pushed to the
 branch are skipped too. To have CodeRabbit review a sync PR, delete the line
 from its description, then comment `@coderabbitai review`: deleting it alone
@@ -246,12 +247,14 @@ config. To return to CodeRabbit, delete the line and re-run
   one still fails: its `reviews.path_instructions` reach the lenses either way.
 - `.review/adjudication.md` makes the adjudicated verdict on the PR's head the
   only gate: nothing reviews the PR after it.
-- `/review-postmortem` has no CodeRabbit review to score and stops with
-  `review-postmortem: no-coderabbit`, recording nothing. That is not a clean
+- `/review-postmortem` stops with `review-postmortem: no-coderabbit` and
+  records nothing, even for a PR CodeRabbit reviewed before the line landed:
+  postmortem such a PR before declaring. That is not a clean
   score: nothing measures what the local pass missed.
-- `review-replay.sh` replays only PRs CodeRabbit reviewed before the line
-  landed. When it scores none, it ends on `review-replay: no-coderabbit`, exits
-  3 and writes no scorecard, rather than an empty one.
+- `review-replay.sh` still replays a PR CodeRabbit reviewed, such as one from
+  before the line landed. When no PR failed and none was scored, it ends on
+  `review-replay: no-coderabbit`, exits 3 and writes no scorecard, rather than
+  an empty one.
 - The weekly sync PR's body leaves out its CodeRabbit paragraph.
 
 ## Use
