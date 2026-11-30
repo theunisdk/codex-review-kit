@@ -32,7 +32,7 @@ diff into callers, tests, and config.
         ├─ push → PR → CodeRabbit (final gate; with `CodeRabbit: none`,
         │                 the /review verdict on the head is the gate)
         │
-        └─ /review-postmortem <PR>
+        └─ /review-postmortem <PR>   (CodeRabbit repos only)
               what CodeRabbit caught that we missed → .review/learnings.md
               → next run is better
 ```
@@ -54,7 +54,7 @@ alongside the files that are its own and never synced:
 | runner, lens prompts, schema, adjudication, commands, skill, hooks | hub → synced into every spoke | `scripts/review-update.sh` |
 | `learnings-shared.md` (generic + stack lessons) | hub → synced read-only | same |
 | `rubric.md`, `config.sh`, `learnings.md`, `prompts.local/`, `analyzers.local.sh` | spoke only | never |
-| `.coderabbit.yaml` (the PR gate) | spoke only, seeded once by `--init` | never |
+| `.coderabbit.yaml` (the PR gate) | spoke only, seeded once by `--init` unless the repo declares `CodeRabbit: none` | never |
 | `.github/workflows/review-kit-sync.yml` (the weekly release check) | spoke only, seeded once by `--init` | never |
 
 **New repo:** say `/review-onboard` in Claude Code — it bootstraps the files
@@ -113,8 +113,9 @@ Then, either way:
 # adapt the repo-owned files — .review/, plus the gate at the root:
 #   .review/rubric.md  .review/learnings.md  .review/config.sh
 #   .review/analyzers.local.sh  .review/prompts.local/
-# --init seeds .coderabbit.yaml only when the repo had no CodeRabbit config,
-# so stage whichever one it actually has rather than assuming that name.
+# --init seeds .coderabbit.yaml only when the repo had no CodeRabbit config
+# and declares no CodeRabbit: none, so stage whichever one it actually has
+# rather than assuming that name.
 # The sync workflow is absent when KIT_SYNC_ACTION=0 kept --init from seeding it.
 git add .review scripts .claude .codex .githooks .claude-plugin REVIEW.md OPERATING.md AGENTS.md CLAUDE.md
 for f in .coderabbit.yaml .coderabbit.yml .coderabbit.config.ts \
@@ -152,12 +153,14 @@ approves or enables auto-merge: a human reviews every sync. The PR body names
 synced files whose local edits the sync overwrote, lifts each skipped release's
 `## Upgrading` section to the top, and carries the full release notes.
 
-The sync PR body carries `@coderabbitai ignore`, so CodeRabbit skips it and
+In a repo that declares `CodeRabbit: none` the sync PR body says nothing about
+CodeRabbit. Elsewhere it carries `@coderabbitai ignore`, so CodeRabbit skips it and
 spends none of the account's hourly review quota. A sync changes only synced
-files, which CodeRabbit already reviewed in the hub PRs that shipped them;
+files, which the hub's own review gate already reviewed in the hub PRs that
+shipped them;
 repo-owned files (rubric, learnings, `.coderabbit.yaml`, `config.sh`,
 `analyzers.local.sh`, the sync workflow) never change in a sync. The hub review
-graded the kit against the hub's `path_instructions`, not the spoke's, so the
+graded the kit against the hub's rules, not the spoke's `path_instructions`, so the
 human who merges the sync PR is the remaining check, and commits pushed to the
 branch are skipped too. To have CodeRabbit review a sync PR, delete the line
 from its description, then comment `@coderabbitai review`: deleting it alone
@@ -219,9 +222,20 @@ layout is the supported path; the plugin is untested sugar.
 A repo without CodeRabbit declares it with the line `CodeRabbit: none` on a
 line of its own in its root `AGENTS.md` or `CLAUDE.md`, outside fenced code
 and outside the kit's managed block. Prose saying the same thing does not
-count. `coderabbit_declared` in `scripts/lib/common.sh` reads it, and a file
-it cannot read leaves the answer unknown rather than "not declared". With the
-line in place:
+count. `coderabbit_declared` in `scripts/lib/common.sh` is the only reader of
+the line, and a file it cannot read leaves the answer unknown rather than "not
+declared". Commands ask it through `./scripts/review.sh --coderabbit`, which
+prints one `review-coderabbit:` line and exits 0 (`in use`), 3 (`none`) or 1
+(`unknown`).
+
+To declare it, pass `--no-coderabbit` to `review-update.sh --init` on a new
+repo, or to `review-install.sh` on one already installed. Either appends the
+line to the root `AGENTS.md`, creating the file when missing, and leaves a
+repo that already declares it as it is. Neither deletes an existing CodeRabbit
+config. To return to CodeRabbit, delete the line and re-run
+`review-install.sh`. With the line in place:
+
+- `review-update.sh --init` seeds no `.coderabbit.yaml`.
 
 - The managed block `review-install.sh` writes names the adjudicated `/review`
   verdict on the PR's head as the gate, with no CodeRabbit sentence. The
@@ -231,8 +245,17 @@ line in place:
   the `knowledge_base.code_guidelines` mappings) as information, not failures.
   It still parses `.coderabbit.yaml` the way the lenses do, and an unparseable
   one still fails: its `reviews.path_instructions` reach the lenses either way.
-- `/review-postmortem` has no CodeRabbit review to score a new PR against and
-  reports it skipped.
+- `.review/adjudication.md` makes the adjudicated verdict on the PR's head the
+  only gate: nothing reviews the PR after it.
+- `/review-postmortem` stops with `review-postmortem: no-coderabbit` and
+  records nothing, even for a PR CodeRabbit reviewed before the line landed:
+  postmortem such a PR before declaring. That is not a clean
+  score: nothing measures what the local pass missed.
+- `review-replay.sh` still replays a PR CodeRabbit reviewed, such as one from
+  before the line landed. When no PR failed and none was scored, it ends on
+  `review-replay: no-coderabbit`, exits 3 and writes no scorecard, rather than
+  an empty one.
+- The weekly sync PR's body leaves out its CodeRabbit paragraph.
 
 ## Use
 
@@ -243,6 +266,7 @@ line in place:
 ./scripts/review.sh --spec docs/specs/foo.md   # review a DESIGN DOC pre-build
 ./scripts/review.sh --lenses security,contracts --effort xhigh
 ./scripts/review.sh --fail-on high     # exit 2 if anything high+ (for CI)
+./scripts/review.sh --coderabbit       # does CodeRabbit gate this repo's PRs?
 ```
 
 In Claude Code:
@@ -254,7 +278,7 @@ In Claude Code:
 | `/review-onboard` | Wires the kit into a new repo: grounded rubric, verified analyzers, fire drill |
 | `/review-spec <path>` | Reviews a design doc pre-build: assumptions verified against the repo, holes, conflicts, ambiguity |
 | `/review-tune` | Folds recurring rejections into `learnings.md` to cut noise |
-| `/review-postmortem <PR>` | Records what CodeRabbit caught that we missed |
+| `/review-postmortem <PR>` | Records what CodeRabbit caught that we missed (stops with `no-coderabbit` in a `CodeRabbit: none` repo) |
 
 `.review/findings.json` holds the merged `findings` and says how far to trust them:
 
@@ -379,7 +403,8 @@ commits touch that file too.
 A run that stopped early or left a store unread does not touch it, and a
 failed write is reported as `tune marker NOT written`.
 
-**Coverage up** (`/review-postmortem <PR>`): CodeRabbit's findings are scored
+**Coverage up** (`/review-postmortem <PR>`, in a repo that uses CodeRabbit;
+see [No CodeRabbit](#no-coderabbit)): CodeRabbit's findings are scored
 against the local verdict for the **first commit CodeRabbit reviewed**. It is
 matched by the SHA in the verdict header; `.review/verdict.md` is used only
 when its header names that commit. A `<sha>+uncommitted` verdict from
@@ -443,7 +468,9 @@ misses are classified by cause. Misses from the wrong lens, insufficient
 tracing or the threshold can be fixed here; a plateau of those means the fixes
 are not landing. Only misses classed structural point at value this pipeline
 cannot reproduce, such as repo-wide indexing, cross-PR memory or CodeRabbit's
-analyzer fleet. That is fine, since CodeRabbit is still your final gate.
+analyzer fleet. That is fine, since CodeRabbit is still your final gate. In a
+`CodeRabbit: none` repo there is no such scorecard: the fire drills in
+OPERATING.md are what show the local pass still catches what it should.
 
 ## Layout
 
@@ -482,7 +509,8 @@ scripts/               all synced
 .claude-plugin/        synced: plugin manifests
 .githooks/pre-push     synced: warns on a stale verdict by default; blocks when REVIEW_STRICT=1
 .coderabbit.yaml       REPO-OWNED  the PR gate; points CodeRabbit at rubric.md, and its
-                                   path_instructions reach the lenses too
+                                   path_instructions reach the lenses too. Absent,
+                                   or optional, with CodeRabbit: none
 .github/workflows/review-kit-sync.yml
                        REPO-OWNED  weekly release check, seeded by --init
 templates/             hub only: seeds for the repo-owned files (--init)

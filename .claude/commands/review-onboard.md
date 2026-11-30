@@ -18,6 +18,14 @@ if it cannot. Pass `--local` only to install the clone's working tree instead
 (unreleased hub changes, recorded as `unreleased`). Pull the clone first: an
 updater from before v1.3.0 installs the clone's working tree whatever you pass.
 
+Settle first whether the repo uses CodeRabbit. A CodeRabbit config at the root,
+or reviews by `coderabbitai[bot]` on its recent PRs, means it does; with neither,
+ask the user. A repo without it passes `--no-coderabbit` to both the updater and
+the installer in whichever block below you run. The updater then writes the line
+`CodeRabbit: none` to the root `AGENTS.md`, before it syncs anything, and seeds
+no `.coderabbit.yaml`; the installer's pointer block names the `/review` verdict
+as the gate.
+
 ```bash
 git -C ~/dev/private/codex-review-kit pull --ff-only \
   && bash ~/dev/private/codex-review-kit/scripts/review-update.sh --init
@@ -121,12 +129,15 @@ vendored, or duplicate checkouts (double-counted greps); clients that must be
 generated before typecheck; known-weak areas that are pre-existing (report
 only when a diff touches them).
 
-## 6 — `.coderabbit.yaml` the PR gate
+## 6 — The PR gate: `.coderabbit.yaml`, or none
 
-If the root `AGENTS.md` or `CLAUDE.md` declares `CodeRabbit: none` (its own
-line, outside fenced code), the PR gate is the adjudicated `/review` verdict:
-skip the gate wiring below. Keep a `.coderabbit.yaml` only if its
-`reviews.path_instructions` should reach the lenses.
+Run `./scripts/review.sh --coderabbit` and read its `review-coderabbit:` line.
+`none` means the repo declares `CodeRabbit: none`, and the adjudicated `/review`
+verdict is the PR gate: skip the gate wiring below. Keep a `.coderabbit.yaml`
+there only if its `reviews.path_instructions` should reach the lenses.
+`unknown` names a file that cannot be read: fix it before going on, and so for
+no line at all, which means the command itself failed. `in use` means
+CodeRabbit is the gate: wire it as below.
 
 **First check which case you are in.** `--init` seeds `.coderabbit.yaml` only
 when the repo has no CodeRabbit config at all; it deliberately leaves an
@@ -178,9 +189,9 @@ the source of each value — the only way to see that this file actually won.
 
 While you are here: if `AGENTS.md` holds nothing but the installer's pointer
 block, add the stack facts from step 1 — package manager, build/lint/typecheck/
-test commands, default branch. Codex reads it on every lens run and CodeRabbit
-picks up a root `AGENTS.md` with no configuration at all, so it is the one file
-that reaches both graders for free.
+test commands, default branch. Codex reads it on every lens run, and where the
+repo uses CodeRabbit, CodeRabbit picks up a root `AGENTS.md` with no
+configuration at all, so it is the one file that reaches both graders for free.
 
 ## 7 — Verify, then fire-drill
 

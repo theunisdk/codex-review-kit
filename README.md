@@ -29,6 +29,10 @@ git -C ~/dev/private/codex-review-kit pull --ff-only \
 ./scripts/review-install.sh
 ```
 
+A repo without CodeRabbit adds `--no-coderabbit` to both commands: the line
+`CodeRabbit: none` goes into its root `AGENTS.md`, and no `.coderabbit.yaml` is
+seeded (see [REVIEW.md](REVIEW.md#no-coderabbit)).
+
 Without a local clone, use the pinned bootstrap in [REVIEW.md](REVIEW.md#install):
 it fetches the hub's latest release tag — never the mutable `main` — and
 prints the source and revision it installs. Set `REVIEW_KIT_REF` to a tag or

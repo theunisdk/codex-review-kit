@@ -7,6 +7,9 @@ allowed-tools: Bash, Read, Grep, Glob, Edit, Write
 Close the loop between the local review and the CodeRabbit gate. Run this after
 CodeRabbit has reviewed the PR: $ARGUMENTS
 
+A repo that declares `CodeRabbit: none` has no CodeRabbit review to score, so
+the command stops at step 1 there with `no-coderabbit`.
+
 The PR is `$ARGUMENTS` without `--record-only` and `--replay <dir>`; with no
 PR given, use this branch's PR. `--record-only` is for unattended callers: stop
 after step 5 and list the proposed edits in the report, without waiting for
@@ -23,6 +26,9 @@ Begin your report with one status line, so a caller can tell the outcomes apart:
   the code changed. Print it even when it is 0.
 - `review-postmortem: no-local-verdict — PR #<n>: <why>`. Recorded, never scored:
   this is not `missed 0`.
+- `review-postmortem: no-coderabbit — <file> declares CodeRabbit: none, so there is no CodeRabbit review to score`.
+  Nothing is scored or recorded, and it is not `missed 0`: in such a repo the
+  local verdict is the only gate, and nothing measures what it missed.
 - `review-postmortem: skipped — <reason>` when there is nothing to record yet:
   no `.review/` here, no PR for this branch, CodeRabbit has not reviewed it,
   or CodeRabbit skipped it.
@@ -40,7 +46,14 @@ reports its own update of the record on a third line,
 `review-postmortem: lessons — comment <updated|NOT updated: <error>>; local copy <written|NOT written: <error>>`.
 
 1. **Pull CodeRabbit's review.** If `.review/` is missing, report
-   `skipped — no review kit in this repo`. Resolve the PR with
+   `skipped — no review kit in this repo`. Then run
+   `./scripts/review.sh --coderabbit` on its own and read its
+   `review-coderabbit:` line. `none` (exit 3) means the repo declares
+   `CodeRabbit: none`: report `no-coderabbit — <the file it names> declares
+   CodeRabbit: none, so there is no CodeRabbit review to score`, and stop.
+   `unknown` (exit 1), or no such line at all, means the answer is not known:
+   report `failed — coderabbit: <the line, or the error>`. Only `in use`
+   (exit 0) goes on. Resolve the PR with
    `gh pr view <PR> --json number,url,author,baseRefName,headRefOid,commits`.
    If `gh` says the branch has no pull request, report
    `skipped — no PR for this branch`. Then fetch, each with `--paginate`:
@@ -469,6 +482,9 @@ this command with `<n> --replay <dir>`. A replay scores today's kit, not the
 review that ran on the PR. It must not reach the PR, because a comment
 notifies everyone on it. The steps above apply, with these changes:
 
+- **Skip step 1's `--coderabbit` check.** `review-replay.sh` ran it on the
+  spoke before the replay, and the replayed commit predates any later
+  declaration.
 - **One plain command per Bash call.** The replay allows only read-only
   commands, matched by their first words, such as `git show`, `git diff`,
   `git blame`, `git log`, `git cat-file`, `jq`, `grep` and `wc`, run from the

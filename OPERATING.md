@@ -11,8 +11,9 @@ Two mechanisms, one you already own and one you run deliberately.
 ### The postmortem scorecard (the designed proof)
 
 In a repo that declares `CodeRabbit: none` there is no CodeRabbit review to
-score against, so this scorecard stops at the last PR CodeRabbit reviewed;
-the fire drills below are what proves the pipeline there.
+score against. `/review-postmortem` stops with `no-coderabbit` and records
+nothing, so this scorecard ends with the last postmortem run before the line
+landed. The fire drills below are what proves the pipeline there.
 
 After CodeRabbit reviews each PR, run `/review-postmortem <PR>`. It yields
 `caught N / missed M / rejected-wrongly R / noise X / unscored U`, with
@@ -57,7 +58,10 @@ replayed on the commit CodeRabbit first reviewed: today's kit (`--kit-ref`,
 default the hub's `main`) over that commit's repo-owned files. A `--kit-ref`
 branch behind its remote is refused, so a stale hub clone cannot replay an
 old kit as today's. Missing files come from the spoke's default branch. The
-record names the source of each.
+record names the source of each. In a spoke that declares `CodeRabbit: none`
+it still replays a PR CodeRabbit reviewed. A run in which no PR failed and
+none was scored ends on `review-replay: no-coderabbit` and exits 3, with no
+scorecard: an all-zero one would read as a clean run.
 
 Read a replay differently from a live postmortem:
 
@@ -172,8 +176,9 @@ For the first few runs, look under the hood:
   the ones that did not.
 - `.review/raw/prompt-<lens>.md` — is your `prompts.local/` overlay and both
   learnings files present in the assembled prompt?
-- `@coderabbitai configuration` on the first PR — is the `.coderabbit.yaml`
-  you committed the config that actually graded the diff?
+- `@coderabbitai configuration` on the first PR, where the repo uses
+  CodeRabbit — is the `.coderabbit.yaml` you committed the config that
+  actually graded the diff?
 
 ## What to be aware of
 
@@ -209,7 +214,7 @@ single lens dying is a warning line, not an abort.
 
 ### The gate may not be running the config you committed
 
-`.coderabbit.yaml` is one of eight configuration sources CodeRabbit resolves,
+This applies where CodeRabbit is the gate. `.coderabbit.yaml` is one of eight configuration sources CodeRabbit resolves,
 and it resolves exactly one of them — they do not merge. Two consequences
 before you trust the gate:
 
@@ -266,7 +271,8 @@ point of the design. Findings applied unverified are worse than no review.
   `.github/workflows/review-kit-sync.yml` unless `.review/config.sh` sets
   `KIT_SYNC_ACTION=0`. These seven are seeded once on `--init` and never
   touched again — and the gate config is not seeded at all when the repo
-  already has one, so hub improvements to it never arrive automatically. The
+  already has one or declares `CodeRabbit: none`, so hub improvements to it
+  never arrive automatically. The
   same holds for the workflow: an existing copy is kept, edited or not.
 - **Everything else the kit installs is synced and will be overwritten** by the next
   `review-update.sh`, silently: the five kit scripts (`scripts/review.sh`,
@@ -349,4 +355,7 @@ When CodeRabbit or production catches something this pipeline missed, the
 postmortem is not paperwork — it is the only path by which the system gets
 smarter, and the routing step is the only path by which one repo's lesson
 reaches the others. Skip it and you own a static tool; run it and you own the
-loop this was built for.
+loop this was built for. In a `CodeRabbit: none` repo `/review-postmortem`
+has nothing to score, so write a production miss up by hand: a WATCH entry in
+`.review/learnings.md`, or a `lesson` issue on the hub when it would hold in
+another repo.

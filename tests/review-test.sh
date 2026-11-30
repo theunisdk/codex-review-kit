@@ -5796,6 +5796,176 @@ test_install_refreshes_the_review_block() {
   fi
 }
 
+# One reader, one line: review.sh --coderabbit tells "none", "in use" and
+# "unknown" apart by exit code, and never reports an unreadable file as either.
+test_coderabbit_status_line() {
+  local d="$WORK/cs-spoke" out rc
+  make_synced_spoke "$d"
+  out="$( cd "$d" && bash scripts/review.sh --coderabbit 2>&1 )"; rc=$?
+  assert "cs1: undeclared is in use, exit 0" test "$rc" -eq 0
+  assert "cs1: … with its line" grep -qF 'review-coderabbit: in use — ' <<< "$out"
+  printf '# AGENTS\n\nCodeRabbit: none\n' > "$d/AGENTS.md"
+  out="$( cd "$d" && bash scripts/review.sh --coderabbit 2>&1 )"; rc=$?
+  assert "cs2: declared is none, exit 3" test "$rc" -eq 3
+  assert "cs2: … naming the file and the only gate" \
+    grep -qF 'review-coderabbit: none — AGENTS.md declares CodeRabbit: none, so the adjudicated /review verdict on the PR'"'"'s head is the only gate' <<< "$out"
+  rm "$d/AGENTS.md"; mkdir "$d/AGENTS.md"
+  out="$( cd "$d" && bash scripts/review.sh --coderabbit 2>&1 )"; rc=$?
+  assert "cs3: unreadable is unknown, exit 1 — neither in use nor none" test "$rc" -eq 1
+  assert "cs3: … naming the file" grep -qF 'review-coderabbit: unknown — AGENTS.md cannot be read' <<< "$out"
+  rmdir "$d/AGENTS.md"
+  out="$( cd "$d" && bash scripts/review.sh --coderabbit extra 2>&1 )"; rc=$?
+  assert "cs4: an extra argument is an error, not an answer" \
+    sh -c '[ "$1" -ne 0 ] && [ "$1" -ne 3 ] && ! printf "%s\n" "$2" | grep -q "^review-coderabbit:"' _ "$rc" "$out"
+}
+
+# --no-coderabbit writes the declaration once, outside the block, in the file's
+# own line endings, and refuses where an appended line would not count.
+test_install_no_coderabbit_declares() {
+  local d="$WORK/nc-spoke" e="$WORK/nc-crlf" f="$WORK/nc-fence" rc before
+  make_synced_spoke "$d"
+  mkdir -p "$WORK/nohome"
+  ( cd "$d" && env -i HOME="$WORK/nohome" PATH="$WORK/bin:$PATH" bash scripts/review-install.sh --check --no-coderabbit ) > "$d.log" 2>&1; rc=$?
+  assert "nc1: --check --no-coderabbit fails while nothing declares" sh -c '[ "$1" -ne 0 ] && grep -qF -- "--no-coderabbit, but no root AGENTS.md or CLAUDE.md declares" "$2"' _ "$rc" "$d.log"
+  assert "nc1: … and writes nothing" test ! -e "$d/AGENTS.md"
+
+  ( cd "$d" && env -i HOME="$WORK/nohome" PATH="$WORK/bin:$PATH" bash scripts/review-install.sh --no-coderabbit ) > "$d.log" 2>&1
+  assert     "nc2: says it wrote the line" grep -qF 'wrote CodeRabbit: none to AGENTS.md' "$d.log"
+  assert     "nc2: a new AGENTS.md opens with its heading and the line" \
+    test "$(head -n 3 "$d/AGENTS.md")" = "$(printf '# AGENTS\n\nCodeRabbit: none')"
+  assert     "nc2: the repo now declares" test "$(decl_rc "$d")" = "0 AGENTS.md"
+  assert     "nc2: the block names the /review gate" grep -qF 'declares no CodeRabbit' "$d/AGENTS.md"
+  assert_not "nc2: … and has no CodeRabbit final gate" grep -qF 'CodeRabbit is the final gate' "$d/AGENTS.md" "$d/CLAUDE.md"
+  assert     "nc2: CLAUDE.md gets the same block, not the line" \
+    sh -c 'grep -qF "declares no CodeRabbit" "$1" && ! grep -qx "CodeRabbit: none" "$1"' _ "$d/CLAUDE.md"
+  ( cd "$d" && env -i HOME="$WORK/nohome" PATH="$WORK/bin:$PATH" bash scripts/review-install.sh --no-coderabbit ) > "$d.log" 2>&1
+  assert     "nc3: a re-run leaves one declaration" test "$(grep -cx 'CodeRabbit: none' "$d/AGENTS.md")" = 1
+  ( cd "$d" && env -i HOME="$WORK/nohome" PATH="$WORK/bin:$PATH" bash scripts/review-install.sh --check --no-coderabbit ) > "$d.log" 2>&1
+  assert_not "nc3: --check --no-coderabbit is quiet once declared" grep -qF -- '--no-coderabbit, but' "$d.log"
+  assert     "nc3: … and seeds nothing" test ! -e "$d/.coderabbit.yaml"
+
+  make_synced_spoke "$e"
+  printf '# Agents\r\n\r\nown text\r\n' > "$e/AGENTS.md"
+  ( cd "$e" && . scripts/lib/common.sh && declare_no_coderabbit ); rc=$?
+  assert "nc4: an existing CRLF AGENTS.md declares" sh -c '[ "$1" -eq 0 ] && [ "$2" = "0 AGENTS.md" ]' _ "$rc" "$(decl_rc "$e")"
+  assert "nc4: … in CRLF, after the existing text" ends_with_crlf_declaration "$e/AGENTS.md"
+
+  make_synced_spoke "$f"
+  printf '# Agents\n\n%s\nunclosed\n' "$fence3" > "$f/AGENTS.md"
+  before="$(cksum < "$f/AGENTS.md")"
+  ( cd "$f" && env -i HOME="$WORK/nohome" PATH="$WORK/bin:$PATH" bash scripts/review-install.sh --no-coderabbit ) > "$f.log" 2>&1; rc=$?
+  assert "nc5: a line an unclosed fence would swallow is refused" \
+    sh -c '[ "$1" -ne 0 ] && grep -qF "could not declare CodeRabbit: none: a line appended to AGENTS.md would not declare it" "$2"' _ "$rc" "$f.log"
+  assert "nc5: … and AGENTS.md is unchanged" test "$(cksum < "$f/AGENTS.md")" = "$before"
+  assert "nc5: … and no review block is written" test ! -e "$f/CLAUDE.md"
+  printf '# Agents\n\n<!-- BEGIN codex-review-kit -->\nold\n' > "$f/AGENTS.md"
+  ( cd "$f" && . scripts/lib/common.sh && declare_no_coderabbit ); rc=$?
+  assert "nc6: a line a kit block that never closes would hold is refused" \
+    sh -c '[ "$1" -ne 0 ] && ! grep -qx "CodeRabbit: none" "$2"' _ "$rc" "$f/AGENTS.md"
+  rm "$f/AGENTS.md"; mkdir "$f/AGENTS.md"
+  ( cd "$f" && env -i HOME="$WORK/nohome" PATH="$WORK/bin:$PATH" bash scripts/review-install.sh --check --no-coderabbit ) > "$f.log" 2>&1
+  assert "nc7: --check --no-coderabbit names an unreadable file as unknown" \
+    grep -qF -- '--no-coderabbit, but AGENTS.md cannot be read' "$f.log"
+  rmdir "$f/AGENTS.md"
+}
+ends_with_crlf_declaration() { tail -c 22 "$1" | cmp -s - <(printf 'own text\r\n\r\nCodeRabbit: none\r\n' | tail -c 22); }
+
+# --init --no-coderabbit declares and seeds no CodeRabbit config; a repo that
+# already declares is never seeded one; an undeclared repo still is.
+test_init_no_coderabbit_seeds_no_config() {
+  local a="$WORK/ni-a" b="$WORK/ni-b" c="$WORK/ni-c" rc
+  make_spoke "$a"
+  ( cd "$a" && env -i HOME="$WORK/nohome" PATH="$PATH" REVIEW_KIT_DIR="$KIT" \
+      bash "$KIT/scripts/review-update.sh" --init --local --no-coderabbit ) > "$a.log" 2>&1; rc=$?
+  assert "ni1: --init --no-coderabbit exits 0" test "$rc" -eq 0
+  assert "ni1: … writes the declaration" sh -c 'grep -qx "CodeRabbit: none" "$1/AGENTS.md" && grep -qF "wrote CodeRabbit: none to AGENTS.md" "$2"' _ "$a" "$a.log"
+  assert "ni1: … and seeds no .coderabbit.yaml" test ! -e "$a/.coderabbit.yaml"
+  assert "ni1: … while the other repo-owned files are seeded" test -f "$a/.review/rubric.md"
+
+  make_spoke "$b"; printf 'CodeRabbit: none\n' > "$b/CLAUDE.md"
+  run_update_init "$b" REVIEW_KIT_DIR="$KIT"
+  assert "ni2: a repo declaring by hand gets no .coderabbit.yaml" test ! -e "$b/.coderabbit.yaml"
+  assert "ni2: … and is told why" grep -qF '.coderabbit.yaml not seeded — this repo declares CodeRabbit: none' "$LOG"
+  assert "ni2: … and its CLAUDE.md is left alone" test "$(cat "$b/CLAUDE.md")" = 'CodeRabbit: none'
+
+  make_spoke "$c"
+  run_update_init "$c" REVIEW_KIT_DIR="$KIT"
+  assert "ni3: an undeclared repo is still seeded" test -f "$c/.coderabbit.yaml"
+  assert "ni3: … and gets no AGENTS.md from the updater" test ! -e "$c/AGENTS.md"
+
+  local f="$WORK/ni-f" old="$WORK/ni-oldhub" o="$WORK/ni-o"
+  make_spoke "$f"; printf '# A\n\n%s\nunclosed\n' "$fence3" > "$f/AGENTS.md"
+  ( cd "$f" && env -i HOME="$WORK/nohome" PATH="$PATH" REVIEW_KIT_DIR="$KIT" \
+      bash "$KIT/scripts/review-update.sh" --init --local --no-coderabbit ) > "$f.log" 2>&1; rc=$?
+  assert "ni4: a declaration that cannot land fails the run" \
+    sh -c '[ "$1" -eq 1 ] && grep -qF "could not declare CodeRabbit: none: a line appended to AGENTS.md" "$2"' _ "$rc" "$f.log"
+  assert "ni4: … before anything is synced" sh -c 'test ! -e "$1/scripts" && test ! -e "$1/.review"' _ "$f"
+
+  make_hub "$old"
+  ( cd "$old" && awk '/^declare_no_coderabbit\(\)/ { skip = 1 } skip && /^}/ { skip = 0; next } !skip' scripts/lib/common.sh > c.tmp \
+      && mv c.tmp scripts/lib/common.sh && git commit -qam 'an older kit' )
+  make_spoke "$o"
+  ( cd "$o" && env -i HOME="$WORK/nohome" PATH="$PATH" REVIEW_KIT_DIR="$old" \
+      bash "$KIT/scripts/review-update.sh" --init --local --no-coderabbit ) > "$o.log" 2>&1; rc=$?
+  assert "ni5: a kit without the writer refuses --no-coderabbit" \
+    sh -c '[ "$1" -eq 1 ] && grep -qF "predates --no-coderabbit" "$2" && test ! -e "$3/scripts"' _ "$rc" "$o.log" "$o"
+}
+
+# A declared spoke's sync PR says nothing about CodeRabbit.
+test_sync_body_in_a_declared_repo() {
+  sync_world snc v0.9.0
+  ( cd "$SPOKE" && printf '# AGENTS\n\nCodeRabbit: none\n' > AGENTS.md && git add AGENTS.md \
+      && git -c user.email=t@example.invalid -c user.name=t commit -qm declare && git push -q origin main )
+  run_sync; local rc=$?
+  assert     "snc: behind still opens the PR" test "$rc" -eq 0
+  assert_not "snc: the body carries no CodeRabbit ignore line" grep -q '@coderabbitai' "$GH_STUB/body.md"
+  assert_not "snc: … nor CodeRabbit text" grep -q 'CodeRabbit' "$GH_STUB/body.md"
+  assert     "snc: … and still says it never merges" grep -q 'It never merges' "$GH_STUB/body.md"
+}
+
+# A declared spoke with no CodeRabbit-reviewed PR ends on no-coderabbit, exit 3,
+# and no scorecard; one CodeRabbit reviewed before the declaration still replays.
+test_replay_in_a_declared_spoke() {
+  local rc run
+  replay_fixture rnc
+  printf '# AGENTS\n\nCodeRabbit: none\n' > "$RS/AGENTS.md"
+  run_replay 5; rc=$?
+  assert     "rnc1: nothing to score exits 3" test "$rc" -eq 3
+  assert     "rnc1: … on the no-coderabbit line" \
+    grep -qxF 'review-replay: no-coderabbit — AGENTS.md declares CodeRabbit: none, and no PR here was scored against a CodeRabbit review, so this run has no scorecard' "$LOG"
+  assert_not "rnc1: … with no aggregate scorecard" grep -q 'aggregate —' "$LOG"
+  assert     "rnc1: the run's summary says so and writes no aggregate.json" \
+    sh -c 'f="$(grep -lF "review-replay: no-coderabbit" "$1"/.git/review-replay/runs/*/summary.txt)" && test ! -e "${f%/summary.txt}/aggregate.json" \
+      && ! grep -q "incomplete — the run exited" "$f"' _ "$RS"
+  assert     "rnc1: … and names its run record" grep -q '^review-replay: run record — ' "$LOG"
+  run_replay 4; rc=$?
+  assert     "rnc1: a failed PR exits 1 with its scorecard, not no-coderabbit" \
+    sh -c '[ "$1" -eq 1 ] && grep -qE "^review-replay: failed — PR #4: " "$2" && ! grep -qF "review-replay: no-coderabbit" "$2" && grep -q "aggregate —" "$2"' _ "$rc" "$LOG"
+  run_replay 1; rc=$?
+  assert     "rnc2: a PR CodeRabbit reviewed before still replays" sh -c '[ "$1" -eq 0 ] && grep -qE "^review-replay: replayed — PR #1 " "$2"' _ "$rc" "$LOG"
+  assert     "rnc2: … the note names the declaration" grep -qF 'AGENTS.md declares CodeRabbit: none, so only PRs CodeRabbit reviewed can be scored' "$LOG"
+  assert     "rnc2: … and the scorecard is written" grep -q 'aggregate — replayed 1' "$LOG"
+  mv "$RS/AGENTS.md" "$RS/held.md"; mkdir "$RS/AGENTS.md"
+  run_replay 1; rc=$?
+  assert     "rnc3: an unreadable AGENTS.md stops the run before any PR" \
+    sh -c '[ "$1" -eq 1 ] && grep -qF "review-coderabbit: unknown — AGENTS.md cannot be read" "$2" && ! grep -q "PR #1" "$2"' _ "$rc" "$LOG"
+  rmdir "$RS/AGENTS.md"; mv "$RS/held.md" "$RS/AGENTS.md"
+}
+
+# The synced docs read the opt-out through the one reader and say what it means.
+test_coderabbit_none_docs() {
+  assert "cnd1: adjudication says the verdict is the only gate" \
+    sh -c 'tr -s "[:space:]" " " < "$1" | grep -qF "declares \`CodeRabbit: none\`, and this verdict is the only gate"' _ "$KIT/.review/adjudication.md"
+  assert "cnd2: postmortem asks --coderabbit before any gh call" \
+    sh -c 'awk "/^1\. \*\*Pull CodeRabbit/{p=1} p && /review.sh --coderabbit/{print NR; exit}" "$1" | grep -q . \
+      && [ "$(grep -n "review.sh --coderabbit" "$1" | head -n1 | cut -d: -f1)" -lt "$(grep -n "gh pr view <PR>" "$1" | head -n1 | cut -d: -f1)" ]' _ "$KIT/.claude/commands/review-postmortem.md"
+  assert "cnd2: … and has a no-coderabbit status" grep -qF 'review-postmortem: no-coderabbit — ' "$KIT/.claude/commands/review-postmortem.md"
+  assert "cnd3: onboard reads the gate with --coderabbit" grep -qF './scripts/review.sh --coderabbit' "$KIT/.claude/commands/review-onboard.md"
+  assert "cnd3: … and names --no-coderabbit" grep -qF -- '--no-coderabbit' "$KIT/.claude/commands/review-onboard.md"
+  assert "cnd4: no synced script but common.sh parses the line itself" \
+    sh -c '! grep -rnE "(grep|awk|sed|=~|case|match).*CodeRabbit: none" "$1/scripts" "$1/.githooks" | grep -v "^$1/scripts/lib/common.sh:"' _ "$KIT"
+}
+
 run_tests() {
   local t
   for t in "$@"; do
@@ -5897,6 +6067,12 @@ run_tests \
   test_coderabbit_declaration_reader \
   test_install_respects_coderabbit_none \
   test_install_refreshes_the_review_block \
+  test_coderabbit_status_line \
+  test_install_no_coderabbit_declares \
+  test_init_no_coderabbit_seeds_no_config \
+  test_sync_body_in_a_declared_repo \
+  test_replay_in_a_declared_spoke \
+  test_coderabbit_none_docs \
   test_prepush_judges_destination_ref \
   test_prepush_reads_the_verdict_header \
   test_prepush_rejects_a_spec_verdict \
