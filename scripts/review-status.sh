@@ -15,7 +15,10 @@
 # a cell that cannot be read says `unknown`, never a blank or a zero.
 #
 # Exit codes: 0 the table was printed · 64 usage
-# Env: REVIEW_KIT_URL (the hub to read the latest tag from; the updater's default).
+# Env: REVIEW_KIT_URL (the hub to read the latest tag from; the updater's default),
+# REVIEW_SYNC_BRANCH (the sync PR's branch, as review-sync.sh reads it; default
+# review-kit-sync), REVIEW_STATUS_TIMEOUT (seconds each network lookup may take
+# before its cell says unknown; default 30).
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
@@ -37,10 +40,18 @@ else
   SPOKES=("$@")
 fi
 
-LATEST="$(bash "$KIT/scripts/review-update.sh" --latest-release 2>/dev/null | head -n1 | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+')" \
-  || LATEST=""
 # shellcheck source=lib/common.sh
 . "$KIT/scripts/lib/common.sh"
+BRANCH="${REVIEW_SYNC_BRANCH:-review-kit-sync}"
+WAIT="${REVIEW_STATUS_TIMEOUT:-30}"
+case "$WAIT" in ''|*[!0-9]*|0) WAIT=30 ;; esac
+export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
+
+TMP="$(mktemp -d)" || { echo "error: no temp dir" >&2; exit 1; }
+trap 'rm -rf "$TMP"' EXIT
+# Output goes to a file, not a pipe: a timed-out lookup's children may still hold a pipe open.
+run_with_timeout "$WAIT" bash "$KIT/scripts/review-update.sh" --latest-release > "$TMP/latest" 2>/dev/null
+LATEST="$(head -n1 "$TMP/latest" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+')" || LATEST=""
 
 fdate() { date -r "$1" +%Y-%m-%d 2>/dev/null || echo unknown; }
 newest() { # newest <dir> <glob>… — the date of the newest matching file, or none
@@ -80,10 +91,11 @@ for spoke in "${SPOKES[@]}"; do
   fi
 
   pr=unknown
-  out="$(cd "$spoke" && gh pr list --head review-kit-sync --state open --json number,createdAt,isCrossRepository \
+  : > "$TMP/pr"
+  ( cd "$spoke" && run_with_timeout "$WAIT" gh pr list --head "$BRANCH" --state open --json number,createdAt,isCrossRepository \
     --jq '[.[] | select(.isCrossRepository | not)] | if length == 0 then "none"
-      else .[0] | "#\(.number) \(((now - (.createdAt | fromdateiso8601)) / 86400) | floor)d" end' 2>/dev/null)" \
-    && [ -n "$out" ] && pr="$out"
+      else .[0] | "#\(.number) \(((now - (.createdAt | fromdateiso8601)) / 86400) | floor)d" end' ) > "$TMP/pr" 2>/dev/null \
+    && out="$(head -n1 "$TMP/pr")" && [ -n "$out" ] && pr="$out"
 
   tune="$(cd "$spoke" && bash "$KIT/scripts/lib/tune-status.sh" 2>/dev/null)"
   case "$tune" in

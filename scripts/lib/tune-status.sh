@@ -97,17 +97,27 @@ find "$HIST" -maxdepth 1 -type f -newer "$TMP/ref" \
 
 # --- verdicts: one line per row, tab-separated ---------------------------------
 #   R|F <tab> mode <tab> branch <tab> file <tab> finding — a REJECT or a FIX row
-#   N <tab> mode <tab> branch <tab> <file>#<i>          — a rejection known only by a count
-# A "Same as Fn" row repeats a row of its own table: it counts only when Fn was
-# not itself counted.
+#   N <tab> mode <tab> branch <tab> <file>#<k> <tab> <n> — verdict k has no table: n rejected
+# A file may hold several verdicts, each from its own header line on. A "Same as
+# Fn" row repeats a row of its own table: it counts only when Fn was not counted.
 VERDICT_AWK='
 function norm(s) { s = tolower(s); gsub(/`/, "", s); gsub(/[^a-z0-9]+/, " ", s); gsub(/^ +| +$/, "", s); return s }
-NR == 1 && split($0, h, " — ") >= 3 && h[1] ~ /^# (Review|Spec) verdict$/ { mode = (h[1] ~ /Spec/) ? "spec" : "code"; br = h[2] }
-NR == 1 && mode == "" { mode = (name ~ /^spec-/) ? "spec" : "code"; br = "?" name }
+function flush(   i, q) {
+  if (!open) return
+  if (!t && !g) bad = 1
+  if (!t && g) printf "N\t%s\t%s\t%s#%d\t%d\n", mode, br, name, k, s
+  for (i = 1; i <= m; i++) if (!(pend[i] in row)) { split(pd[i], q, SUBSEP); printf "R\t%s\t%s\t%s\tsame as %s\n", mode, br, q[1], tolower(q[2]) }
+  split("", row); split("", pend); split("", pd); m = t = g = s = fc = fl = 0; open = 0
+}
+split($0, h, " — ") >= 3 && h[1] ~ /^# (Review|Spec) verdict$/ {
+  flush(); open = 1; k++; mode = (h[1] ~ /Spec/) ? "spec" : "code"; br = h[2]; next }
+!open { open = 1; k++; mode = (name ~ /^spec-/) ? "spec" : "code"; br = "?" name }
 /^Lenses:.*spec-/ { mode = "spec" }
-/^\|/ { t = 1; n = split($0, c, "|"); for (i = 2; i < n; i++) gsub(/^ +| +$/, "", c[i]) }
-/^\|/ && c[2] == "ID" { tb++; fc = fl = dc = 0
-  for (i = 3; i < n; i++) { if (c[i] == "Finding") fc = i; if (c[i] ~ /^(File|Where)/) fl = i } next }
+/^\|/ { n = split($0, c, "|"); for (i = 2; i < n; i++) gsub(/^ +| +$/, "", c[i]) }
+/^\|/ && c[2] == "ID" { fc = fl = 0
+  for (i = 3; i < n; i++) { if (c[i] == "Finding") fc = i; if (c[i] ~ /^(File|Where)/) fl = i }
+  if (fc) { t = 1; tb++ } next }
+!/^\|/ { fc = 0 }
 /^\|/ && fc {
   d = ""; for (j = fc + 1; j < n; j++) if (c[j] ~ /^(REJECT|FIX)/) { d = substr(c[j], 1, 1); break }
   if (d == "") next
@@ -121,11 +131,7 @@ NR == 1 && mode == "" { mode = (name ~ /^spec-/) ? "spec" : "code"; br = "?" nam
   printf "%s\t%s\t%s\t%s\t%s\n", d, mode, br, x, norm(c[fc])
 }
 match($0, /[0-9]+ rejected/) { s += substr($0, RSTART, RLENGTH) + 0; g = 1 }
-END {
-  if (!t && !g) exit 3
-  if (!t) for (i = 1; i <= s; i++) printf "N\t%s\t%s\t%s#%d\n", mode, br, name, i
-  for (i = 1; i <= m; i++) if (!(pend[i] in row)) { split(pd[i], q, SUBSEP); printf "R\t%s\t%s\t%s\tsame as %s\n", mode, br, q[1], tolower(q[2]) }
-}'
+END { flush(); if (bad) exit 3 }'
 
 : > "$TMP/rows"; : > "$TMP/cr"
 while IFS= read -r f; do
@@ -166,19 +172,20 @@ done < "$TMP/new"
 # A rejection counts once per mode, branch, file and wording, and not at all when
 # the branch fixed the same finding in another verdict: what was fixed is no class
 # to suppress.
+# Each line of $TMP/local: how many rejections it stands for, then its key.
 awk -F'\t' '
   $1 == "F" { fixed[$2 FS $3 FS $4 FS $5] = 1; next }
-  $1 == "R" { k = $2 FS $3 FS $4 FS $5; if (!(k in seen)) { seen[k] = 1; ord[++n] = k } next }
-  $1 == "N" { k = $2 FS $3 FS $4; if (!(k in seen)) { seen[k] = 1; ord[++n] = k } }
-  END { for (i = 1; i <= n; i++) if (!(ord[i] in fixed)) print ord[i] }' "$TMP/rows" > "$TMP/local" \
+  $1 == "R" { k = $2 FS $3 FS $4 FS $5; if (!(k in seen)) { seen[k] = 1; w[k] = 1; ord[++n] = k } next }
+  $1 == "N" { k = $2 FS $3 FS $4; if (!(k in seen)) { seen[k] = 1; w[k] = $5; ord[++n] = k } }
+  END { for (i = 1; i <= n; i++) if (!(ord[i] in fixed)) print w[ord[i]] FS ord[i] }' "$TMP/rows" > "$TMP/local" \
   || unknown "cannot count the local rejections"
 sort -u "$TMP/cr" > "$TMP/cr.u" || unknown "cannot count the CodeRabbit rejections"
 
-L="$(grep -c . < "$TMP/local")"; LP="$(cut -f2 "$TMP/local" | sort -u | grep -c .)"
+L="$(awk -F'\t' '{ n += $1 } END { print n + 0 }' "$TMP/local")"; LP="$(cut -f3 "$TMP/local" | sort -u | grep -c .)"
 C="$(grep -c . < "$TMP/cr.u")";  CP="$(cut -f1 "$TMP/cr.u" | sort -u | grep -c .)"
 
 if [ "$EXPLAIN" = 1 ]; then
-  { echo "local rejections (mode, branch, file, finding):"; sed 's/^/  /' "$TMP/local"
+  { echo "local rejections (count, mode, branch, file, finding):"; sed 's/^/  /' "$TMP/local"
     if [ "$CR" = in-use ]; then echo "CodeRabbit findings rejected by the author (PR, file, finding):"; sed 's/^/  /' "$TMP/cr.u"
     else echo "CodeRabbit findings: not counted — the repo declares CodeRabbit: none"; fi; } >&2
 fi

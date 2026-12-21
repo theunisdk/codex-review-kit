@@ -2378,6 +2378,7 @@ test_install_reports_the_sync_workflow() {
 
 # --- review-sync.sh ------------------------------------------------------------
 # gh stub: answers from $GH_STUB — open.json / closed.json for `pr list --state`,
+# projected onto the fields `--json` asks for,
 # commits.json for `pr view`, notes/<tag>.md for `release view` (else
 # release.err, else "release not found"), list.err / create.err / edit.err to
 # fail `pr list` / `pr create` / `pr edit` with that text. --jq is applied
@@ -2387,9 +2388,9 @@ mkdir -p "$WORK/gh-bin"
 cat > "$WORK/gh-bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_STUB/calls"
-jqx=""; body=""; state=""; prev=""
+jqx=""; body=""; state=""; fields=""; prev=""
 for a in "$@"; do
-  case "$prev" in --jq) jqx="$a" ;; --body-file) body="$a" ;; --state) state="$a" ;; esac
+  case "$prev" in --jq) jqx="$a" ;; --body-file) body="$a" ;; --state) state="$a" ;; --json) fields="$a" ;; esac
   prev="$a"
 done
 [ -z "$body" ] || cp "$body" "$GH_STUB/body.md"
@@ -2398,7 +2399,9 @@ case "$1 $2" in
   "pr list")
     [ ! -f "$GH_STUB/list.err" ] || { cat "$GH_STUB/list.err" >&2; exit 1; }
     f="$GH_STUB/$state.json"; [ -f "$f" ] || f="$GH_STUB/empty.json"
-    emit "$f" ;;
+    # gh returns only the fields --json asks for
+    jq --arg f "$fields" '[.[] | with_entries(select(.key as $k | $f | split(",") | index($k)))]' "$f" > "$GH_STUB/list.json"
+    emit "$GH_STUB/list.json" ;;
   "pr view")
     [ ! -f "$GH_STUB/view.err" ] || { cat "$GH_STUB/view.err" >&2; exit 1; }
     emit "$GH_STUB/commits.json" ;;
@@ -4235,6 +4238,33 @@ test_tune_status_counts_what_a_tune_can_act_on() {
     sh -c '[ "$2" -eq 2 ] && grep -qF "due — 12 local rejections from 2 PRs" "$1"' _ "$LOG" "$rc"
 }
 
+# A file holding several verdicts is read verdict by verdict; a table that is not a
+# findings table neither hides an `N rejected` count nor passes for one.
+test_tune_status_reads_each_verdict_of_a_file() {
+  local repo="$WORK/ts5" rc; tune_repo "$repo"
+  local rows=(); while IFS= read -r r; do rows+=("$r"); done < <(rejects m 10)
+  tverdict code-m1.md feat/m1 "${rows[@]:0:5}"; tverdict code-m2.md feat/m2 "${rows[@]:5:5}"
+  cat "$TH/code-m1.md" "$TH/code-m2.md" > "$TH/code-both.md"; rm "$TH/code-m1.md" "$TH/code-m2.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: two verdicts in one file are two PRs" \
+    sh -c '[ "$2" -eq 2 ] && grep -qF "due — 10 local rejections from 2 PRs" "$1"' _ "$LOG" "$rc"
+  rm "$TH/code-both.md"
+
+  printf '# Review verdict — feat/n — n1 — 2026-12-02\n\n0 fixed · 3 rejected\n\n| Check | Result |\n|---|---|\n| tests | pass |\n' > "$TH/code-n.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: an unrelated table does not hide the summary count" \
+    sh -c '[ "$2" -eq 0 ] && grep -qF "not due — 3 local rejections from 1 PR" "$1"' _ "$LOG" "$rc"
+  printf '# Review verdict — feat/n — n1 — 2026-12-02\n\n| Check | Result |\n|---|---|\n| tests | pass |\n' > "$TH/code-n.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: … nor passes for a findings table" sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown — code-n.md has neither" "$1"' _ "$LOG" "$rc"
+
+  printf '# Review verdict — feat/n — n1 — 2026-12-02\n\n1000000000 rejected\n' > "$TH/code-n.md"
+  tverdict code-o.md feat/o "R1|src/o.ts:1|o|REJECT"
+  tune_status "$repo"; rc=$?
+  assert "ts5: a huge summary count is a number, not a billion rows" \
+    sh -c '[ "$2" -eq 2 ] && grep -qF "due — 1000000001 local rejections from 2 PRs" "$1"' _ "$LOG" "$rc"
+}
+
 test_tune_status_coderabbit_findings() {
   local repo="$WORK/ts2" i; tune_repo "$repo"
   local rec=(); for i in $(seq 1 6); do rec+=("{\"file\":\"src/f$i.ts\",\"summary\":\"nit $i\",\"local_id\":null,\"author\":\"rejected\"}"); done
@@ -4306,16 +4336,20 @@ test_tune_status_docs() {
 }
 
 # --- review-status.sh ---------------------------------------------------------------
-# A gh stub that answers `pr list` from $ST_GH/<spoke name>.json, or fails with
-# $ST_GH/<spoke name>.err; every call is logged to $ST_GH/calls.
+# A gh stub that answers `pr list` from $ST_GH/<spoke name>.json, projected onto
+# the fields --json asks for, or fails with $ST_GH/<spoke name>.err, or hangs
+# when $ST_GH/<spoke name>.hang exists; every call is logged to $ST_GH/calls.
 mkdir -p "$WORK/st-bin"
 cat > "$WORK/st-bin/gh" <<'EOF'
 #!/usr/bin/env bash
 n="${PWD##*/}"; printf '%s %s\n' "$n" "$*" >> "$ST_GH/calls"
-jqx=""; prev=""; for a in "$@"; do [ "$prev" != --jq ] || jqx="$a"; prev="$a"; done
+jqx=""; fields=""; prev=""
+for a in "$@"; do case "$prev" in --jq) jqx="$a" ;; --json) fields="$a" ;; esac; prev="$a"; done
+[ ! -f "$ST_GH/$n.hang" ] || exec sleep 60
 [ ! -f "$ST_GH/$n.err" ] || { cat "$ST_GH/$n.err" >&2; exit 1; }
 f="$ST_GH/$n.json"; [ -f "$f" ] || { echo '[]' > "$ST_GH/empty.json"; f="$ST_GH/empty.json"; }
-if [ -n "$jqx" ]; then jq -r "$jqx" "$f"; else cat "$f"; fi
+jq --arg f "$fields" '[.[] | with_entries(select(.key as $k | $f | split(",") | index($k)))]' "$f" > "$ST_GH/$n.out"
+if [ -n "$jqx" ]; then jq -r "$jqx" "$ST_GH/$n.out"; else cat "$ST_GH/$n.out"; fi
 EOF
 chmod +x "$WORK/st-bin/gh"
 
@@ -4328,6 +4362,7 @@ test_review_status_table() {
     mkdir -p "$root/$i/.review"; printf 'kit: file://%s abc\nref: v0.9.0\nrelease: v0.9.0\n' "$hub" > "$root/$i/.review/kit-version"
   done
   printf 'release: v0.10.0\n' > "$root/current/.review/kit-version"
+  rm "$root/old/scripts/lib/tune-status.sh"   # a spoke on a kit from before it: the hub's copy judges it
   mkdir "$root/not-a-spoke"
   # old: a sync PR 9 days open, a due tune, history dated
   printf '[{"number":7,"createdAt":"%s","isCrossRepository":false},{"number":3,"createdAt":"%s","isCrossRepository":true}]\n' \
@@ -4363,6 +4398,23 @@ test_review_status_table() {
     sh -c '[ "$2" -eq 0 ] && grep -q "^current *v0.10.0 " "$1" && grep -q "^gone *unknown (no repo) *unknown" "$1"' _ "$out" "$rc"
   ( bash "$KIT/scripts/review-status.sh" ) > "$out" 2>&1; rc=$?
   assert     "st1: no spoke is a usage error" test "$rc" -eq 64
+
+  # The sync branch a spoke's workflow overrides is the one looked up.
+  ( PATH="$WORK/st-bin:$PATH" ST_GH="$ST_GH" REVIEW_KIT_URL="file://$hub" REVIEW_SYNC_BRANCH=kit-custom \
+      bash "$KIT/scripts/review-status.sh" "$root/current" ) > "$out" 2>&1
+  assert     "st1: REVIEW_SYNC_BRANCH names the head looked up" grep -q -- '^current pr list --head kit-custom ' "$ST_GH/calls"
+
+  # A stalled hub or gh lookup is cut off, and its cell says unknown.
+  mkdir -p "$WORK/st-hang"
+  printf '#!/bin/sh\n[ "$1" = ls-remote ] && exec sleep 60\nexec %s "$@"\n' "$(command -v git)" > "$WORK/st-hang/git"
+  chmod +x "$WORK/st-hang/git"; touch "$ST_GH/current.hang"
+  local t0=$SECONDS
+  ( PATH="$WORK/st-hang:$WORK/st-bin:$PATH" ST_GH="$ST_GH" REVIEW_KIT_URL="file://$hub" REVIEW_STATUS_TIMEOUT=2 \
+      bash "$KIT/scripts/review-status.sh" "$root/current" ) > "$out" 2>&1; rc=$?
+  rm "$ST_GH/current.hang"
+  assert     "st1: stalled lookups time out and the table still prints" \
+    sh -c '[ "$2" -eq 0 ] && [ "$3" -lt 30 ] && grep -qx "hub latest release: unknown" "$1" && grep -q "^current *v0.10.0 *unknown *not due" "$1"' \
+    _ "$out" "$rc" "$((SECONDS - t0))"
 }
 
 # --- review-lessons.sh ----------------------------------------------------------
@@ -6429,6 +6481,7 @@ run_tests \
   test_review_tune_docs_name_the_marker \
   test_postmortem_plateau_is_a_hypothesis \
   test_tune_status_counts_what_a_tune_can_act_on \
+  test_tune_status_reads_each_verdict_of_a_file \
   test_tune_status_coderabbit_findings \
   test_tune_status_unreadable_is_unknown \
   test_tune_status_docs \
