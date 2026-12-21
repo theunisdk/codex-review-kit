@@ -1952,6 +1952,29 @@ test_update_header_lists_what_it_copies() {
     grep -q '^#   generated (rewritten): \.review/kit-version' "$f"
 }
 
+# Spoke scanners read a standalone run of 12 digits as an AWS account ID, and every
+# spoke vendors these files byte-identical, so none may hold one.
+test_synced_files_hold_no_account_like_numbers() {
+  local f="$KIT/scripts/review-update.sh" paths p found files="" empty="" hits rc
+  paths="$(sed -n '/^# --- sync the shared half/,/^chmod/p' "$f" \
+    | grep -o '"\$KIT"/[^ ]*' | sed 's|"\$KIT"/||')"
+  for p in $paths; do
+    found="$(cd "$KIT" && find $p -type f 2>/dev/null)"
+    [ -n "$found" ] || empty="$empty $p"
+    files="$files$found
+"
+  done
+  files="$(printf '%s' "$files" | grep . | sort -u)"
+  hits="$(cd "$KIT" && set -f && IFS='
+' && grep -nE '(^|[^0-9])[0-9]{12}([^0-9]|$)' -- $files 2>&1)"; rc=$?
+  assert "u21: cp block parsed" test -n "$paths"
+  assert "u21: every copied path names a file (empty:${empty:- none})" test -z "$empty"
+  assert "u21: the synced files include scripts/lib/tune-status.sh" \
+    sh -c 'printf "%s\n" "$1" | grep -qx "scripts/lib/tune-status.sh"' _ "$files"
+  assert "u21: no synced file holds a 12-digit number (${hits:-none})" \
+    sh -c '[ "$1" -eq 1 ] && [ -z "$2" ]' _ "$rc" "$hits"
+}
+
 # --- no-clone bootstrap ----------------------------------------------------
 bootstrap_block() { # bootstrap_block <md file> — the fenced block that runs ls-remote
   awk '/^```bash$/ {inb=1; b=""; next}
@@ -6429,6 +6452,7 @@ run_tests \
   test_update_network_tells_unreachable_from_missing \
   test_update_network_refuses_without_pin \
   test_update_header_lists_what_it_copies \
+  test_synced_files_hold_no_account_like_numbers \
   test_bootstrap_block_matches_in_both_docs \
   test_bootstrap_pins_and_refuses_a_branch \
   test_bootstrap_tells_unreachable_from_missing \
