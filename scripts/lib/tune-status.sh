@@ -105,7 +105,7 @@ function norm(s) { s = tolower(s); gsub(/`/, "", s); gsub(/[^a-z0-9]+/, " ", s);
 function flush(   i, q) {
   if (!open) return
   if (!t && !g) bad = 1
-  if (!t && g) printf "N\t%s\t%s\t%s#%d\t%d\n", mode, br, name, k, s
+  if (!t && s > 0) printf "N\t%s\t%s\t%s#%d\t%d\n", mode, br, name, k, s
   for (i = 1; i <= m; i++) if (!(pend[i] in row)) { split(pd[i], q, SUBSEP); printf "R\t%s\t%s\t%s\tsame as %s\n", mode, br, q[1], tolower(q[2]) }
   split("", row); split("", pend); split("", pd); m = t = g = s = fc = fl = 0; open = 0
 }
@@ -131,7 +131,7 @@ split($0, h, " — ") >= 3 && h[1] ~ /^# (Review|Spec) verdict$/ {
   printf "%s\t%s\t%s\t%s\t%s\n", d, mode, br, x, norm(c[fc])
 }
 match($0, /[0-9]+ rejected/) { s += substr($0, RSTART, RLENGTH) + 0; g = 1 }
-END { flush(); if (bad) exit 3 }'
+END { flush(); if (bad || !k) exit 3 }'
 
 : > "$TMP/rows"; : > "$TMP/cr"
 while IFS= read -r f; do

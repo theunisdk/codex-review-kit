@@ -4258,6 +4258,19 @@ test_tune_status_reads_each_verdict_of_a_file() {
   tune_status "$repo"; rc=$?
   assert "ts5: … nor passes for a findings table" sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown — code-n.md has neither" "$1"' _ "$LOG" "$rc"
 
+  : > "$TH/code-n.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: an empty verdict file is unknown, not 0" sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown — code-n.md has neither" "$1"' _ "$LOG" "$rc"
+
+  # A verdict that rejected nothing is no PR toward the floor.
+  rows=(); while IFS= read -r r; do rows+=("$r"); done < <(rejects z 10)
+  tverdict code-z.md feat/z "${rows[@]}"
+  printf '# Review verdict — feat/y — y1 — 2026-12-02\n\n2 fixed · 0 rejected\n' > "$TH/code-n.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: a 0 rejected verdict adds no PR" \
+    sh -c '[ "$2" -eq 0 ] && grep -qF "not due — 10 local rejections from 1 PR" "$1"' _ "$LOG" "$rc"
+  rm "$TH/code-z.md"
+
   printf '# Review verdict — feat/n — n1 — 2026-12-02\n\n1000000000 rejected\n' > "$TH/code-n.md"
   tverdict code-o.md feat/o "R1|src/o.ts:1|o|REJECT"
   tune_status "$repo"; rc=$?
@@ -4345,7 +4358,7 @@ cat > "$WORK/st-bin/gh" <<'EOF'
 n="${PWD##*/}"; printf '%s %s\n' "$n" "$*" >> "$ST_GH/calls"
 jqx=""; fields=""; prev=""
 for a in "$@"; do case "$prev" in --jq) jqx="$a" ;; --json) fields="$a" ;; esac; prev="$a"; done
-[ ! -f "$ST_GH/$n.hang" ] || exec sleep 60
+[ ! -f "$ST_GH/$n.hang" ] || { echo "$$" >> "$ST_GH/hung.pids"; exec sleep 60; }
 [ ! -f "$ST_GH/$n.err" ] || { cat "$ST_GH/$n.err" >&2; exit 1; }
 f="$ST_GH/$n.json"; [ -f "$f" ] || { echo '[]' > "$ST_GH/empty.json"; f="$ST_GH/empty.json"; }
 jq --arg f "$fields" '[.[] | with_entries(select(.key as $k | $f | split(",") | index($k)))]' "$f" > "$ST_GH/$n.out"
@@ -4406,7 +4419,9 @@ test_review_status_table() {
 
   # A stalled hub or gh lookup is cut off, and its cell says unknown.
   mkdir -p "$WORK/st-hang"
-  printf '#!/bin/sh\n[ "$1" = ls-remote ] && exec sleep 60\nexec %s "$@"\n' "$(command -v git)" > "$WORK/st-hang/git"
+  # the hung ls-remote is a child of the updater, as git's transport is
+  printf '#!/bin/sh\nif [ "$1" = ls-remote ]; then sleep 60 & echo "$!" >> "%s/hung.pids"; wait; fi\nexec %s "$@"\n' \
+    "$ST_GH" "$(command -v git)" > "$WORK/st-hang/git"
   chmod +x "$WORK/st-hang/git"; touch "$ST_GH/current.hang"
   local t0=$SECONDS
   ( PATH="$WORK/st-hang:$WORK/st-bin:$PATH" ST_GH="$ST_GH" REVIEW_KIT_URL="file://$hub" REVIEW_STATUS_TIMEOUT=2 \
@@ -4415,6 +4430,10 @@ test_review_status_table() {
   assert     "st1: stalled lookups time out and the table still prints" \
     sh -c '[ "$2" -eq 0 ] && [ "$3" -lt 30 ] && grep -qx "hub latest release: unknown" "$1" && grep -q "^current *v0.10.0 *unknown *not due" "$1"' \
     _ "$out" "$rc" "$((SECONDS - t0))"
+  sleep 2
+  assert     "st1: … and leave no process of theirs running" \
+    sh -c '[ -s "$1" ] && while read -r p; do ! kill -0 "$p" 2>/dev/null || exit 1; done < "$1"' _ "$ST_GH/hung.pids"
+  assert_not "st1: … nor any job-control noise in the table" grep -qE 'Terminated|Killed|Done' "$out"
 }
 
 # --- review-lessons.sh ----------------------------------------------------------

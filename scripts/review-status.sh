@@ -49,8 +49,21 @@ export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 
 TMP="$(mktemp -d)" || { echo "error: no temp dir" >&2; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
-# Output goes to a file, not a pipe: a timed-out lookup's children may still hold a pipe open.
-run_with_timeout "$WAIT" bash "$KIT/scripts/review-update.sh" --latest-release > "$TMP/latest" 2>/dev/null
+# lookup <out> <cmd>… — cmd's stdout into <out>, in a process group of its own, so a
+# lookup past WAIT seconds is stopped with every process it started (git's transport).
+lookup() {
+  local out="$1" pid waited=0; shift
+  set -m; "$@" > "$out" 2>/dev/null & pid=$!; set +m
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$WAIT" ]; then
+      kill -TERM -- "-$pid" 2>/dev/null; sleep 1; kill -KILL -- "-$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null; return 124
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+  wait "$pid"
+}
+lookup "$TMP/latest" bash "$KIT/scripts/review-update.sh" --latest-release
 LATEST="$(head -n1 "$TMP/latest" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+')" || LATEST=""
 
 fdate() { date -r "$1" +%Y-%m-%d 2>/dev/null || echo unknown; }
@@ -92,9 +105,9 @@ for spoke in "${SPOKES[@]}"; do
 
   pr=unknown
   : > "$TMP/pr"
-  ( cd "$spoke" && run_with_timeout "$WAIT" gh pr list --head "$BRANCH" --state open --json number,createdAt,isCrossRepository \
+  ( cd "$spoke" && lookup "$TMP/pr" gh pr list --head "$BRANCH" --state open --json number,createdAt,isCrossRepository \
     --jq '[.[] | select(.isCrossRepository | not)] | if length == 0 then "none"
-      else .[0] | "#\(.number) \(((now - (.createdAt | fromdateiso8601)) / 86400) | floor)d" end' ) > "$TMP/pr" 2>/dev/null \
+      else .[0] | "#\(.number) \(((now - (.createdAt | fromdateiso8601)) / 86400) | floor)d" end' ) \
     && out="$(head -n1 "$TMP/pr")" && [ -n "$out" ] && pr="$out"
 
   tune="$(cd "$spoke" && bash "$KIT/scripts/lib/tune-status.sh" 2>/dev/null)"
