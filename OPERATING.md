@@ -207,6 +207,15 @@ The record so far, all found before the first paid review ran:
   from it goes into its report. Check that a reviewed PR's verdict is in
   `$(git rev-parse --git-common-dir)/review-history/` before removing its
   worktree.
+- A Codex tool-router failure left every lens unable to run a command. Each
+  printed `{"findings":[]}` and exited 0, so a run no lens had read reported
+  `complete: true` with no findings. A lens that executed no command now
+  counts as failed, and the run as incomplete.
+- Every spoke sat on an old release while nine sync PRs waited a month: the
+  weekly job reported "waiting in sync PR" and stayed green. It now says how
+  long, and fails once a sync PR has waited more than 7 days. From the hub,
+  `scripts/review-status.sh --roots <dir>…` prints every spoke's release, sync
+  PR and its age, tune status, and newest verdict and postmortem in one table.
 
 The pattern: broken looks identical to clean. Treat an empty findings list on
 a substantial diff as suspicious, not reassuring, and check the raw logs. A

@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# review-status.sh — the review kit's rollout across spokes, one row each.
+# Hub only: it is never synced.
+#
+#   ./scripts/review-status.sh <spoke>...
+#   ./scripts/review-status.sh --roots ~/dev/private ~/dev/noldor
+#
+# --roots finds each clone with a .review/kit-version one level below a root.
+# A row: the installed release (marked when behind the hub's latest tag), the
+# open sync PR and how long it has been open, the spoke's /review-tune status
+# (the hub's scripts/lib/tune-status.sh, run inside the spoke, so a spoke on an
+# older kit is judged by the current rule), the last tune, and the newest
+# verdict and postmortem in its review history. At most one gh call per spoke;
+# a cell that cannot be read says `unknown`, never a blank or a zero.
+#
+# Exit codes: 0 the table was printed · 64 usage
+# Env: REVIEW_KIT_URL (the hub to read the latest tag from; the updater's default).
+# ---------------------------------------------------------------------------
+set -uo pipefail
+
+KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || { echo "error: cannot locate the hub" >&2; exit 1; }
+usage() { sed -n '5,6p' "$0" | sed 's/^# *//' >&2; exit 64; }
+
+SPOKES=()
+if [ "${1:-}" = --roots ]; then
+  shift; [ $# -gt 0 ] || usage
+  for root in "$@"; do
+    [ -d "$root" ] || { echo "error: no such directory: $root" >&2; exit 64; }
+    for d in "$root"/*/; do
+      d="${d%/}"; [ -f "$d/.review/kit-version" ] && SPOKES+=("$d")
+    done
+  done
+else
+  [ $# -gt 0 ] || usage
+  case "$1" in -*) usage ;; esac
+  SPOKES=("$@")
+fi
+
+LATEST="$(bash "$KIT/scripts/review-update.sh" --latest-release 2>/dev/null | head -n1 | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+')" \
+  || LATEST=""
+# shellcheck source=lib/common.sh
+. "$KIT/scripts/lib/common.sh"
+
+fdate() { date -r "$1" +%Y-%m-%d 2>/dev/null || echo unknown; }
+newest() { # newest <dir> <glob>… — the date of the newest matching file, or none
+  local dir="$1" best="" f g; shift
+  for g in "$@"; do
+    for f in "$dir"/$g; do
+      [ -f "$f" ] || continue
+      { [ -z "$best" ] || [ "$f" -nt "$best" ]; } && best="$f"
+    done
+  done
+  if [ -n "$best" ]; then fdate "$best"; else echo none; fi
+}
+
+ROW='%-14s %-18s %-16s %-9s %-15s %-11s %s\n'
+printf 'hub latest release: %s\n\n' "${LATEST:-unknown}"
+# shellcheck disable=SC2059
+printf "$ROW" SPOKE KIT 'SYNC PR' TUNE 'LAST TUNE' VERDICT POSTMORTEM
+
+for spoke in "${SPOKES[@]}"; do
+  name="${spoke%/}"; name="${name##*/}"
+  if [ ! -d "$spoke" ] || ! git -C "$spoke" rev-parse --git-dir >/dev/null 2>&1; then
+    # shellcheck disable=SC2059
+    printf "$ROW" "$name" 'unknown (no repo)' unknown unknown unknown unknown unknown
+    continue
+  fi
+
+  kit=unknown
+  if [ -r "$spoke/.review/kit-version" ]; then
+    kit="$(sed -n 's/^release: //p' "$spoke/.review/kit-version" | head -n1)"
+    [ -n "$kit" ] || kit="$(sed -n 's/^ref: //p' "$spoke/.review/kit-version" | head -n1 | cut -c1-12)"
+    [ -n "$kit" ] || kit=unknown
+  fi
+  if [ -n "$LATEST" ] && printf '%s\n' "$kit" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+    if [ "$kit" = "$LATEST" ]; then :
+    elif release_older "$kit" "$LATEST"; then kit="$kit (behind)"
+    else kit="$kit (ahead)"; fi
+  fi
+
+  pr=unknown
+  out="$(cd "$spoke" && gh pr list --head review-kit-sync --state open --json number,createdAt,isCrossRepository \
+    --jq '[.[] | select(.isCrossRepository | not)] | if length == 0 then "none"
+      else .[0] | "#\(.number) \(((now - (.createdAt | fromdateiso8601)) / 86400) | floor)d" end' 2>/dev/null)" \
+    && [ -n "$out" ] && pr="$out"
+
+  tune="$(cd "$spoke" && bash "$KIT/scripts/lib/tune-status.sh" 2>/dev/null)"
+  case "$tune" in
+    'review-tune: due'*) tune=due ;;
+    'review-tune: not due'*) tune='not due' ;;
+    *) tune=unknown ;;
+  esac
+
+  hist=""
+  common="$(git -C "$spoke" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && hist="$common/review-history"
+  if [ -z "$hist" ]; then
+    last=unknown; verdict=unknown; pm=unknown
+  elif [ -d "$hist" ] && [ -r "$hist" ] && [ -x "$hist" ]; then
+    if [ -e "$hist/tune-last" ]; then last="$(fdate "$hist/tune-last")"; else last=never; fi
+    verdict="$(newest "$hist" 'code-*.md' 'spec-*.md')"
+    pm="$(newest "$hist" 'postmortem-pr*.md')"
+  elif [ ! -e "$hist" ]; then
+    last=never; verdict=none; pm=none
+  else
+    last=unknown; verdict=unknown; pm=unknown
+  fi
+  # shellcheck disable=SC2059
+  printf "$ROW" "$name" "$kit" "$pr" "$tune" "$last" "$verdict" "$pm"
+done
+exit 0

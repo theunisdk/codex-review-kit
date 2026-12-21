@@ -15,10 +15,12 @@
 #   ./scripts/review.sh --effort medium --confidence 0.7
 #   ./scripts/review.sh --archive-verdicts       # file the verdicts in the review history
 #   ./scripts/review.sh --coderabbit             # one line: does CodeRabbit gate this repo?
+#   ./scripts/review.sh --tune-status [--explain] # one line: is /review-tune due?
 #
 # Exit codes: 0 ok · 1 setup/runtime error · 2 findings at/above --fail-on
 #   --archive-verdicts: 0 archived · 1 not archived · 3 no verdict file
 #   --coderabbit: 0 CodeRabbit gates PRs · 3 the repo declares CodeRabbit: none · 1 unknown
+#   --tune-status: 0 not due · 2 due · 1 unknown (rule: REVIEW.md, Feedback loops)
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
@@ -35,6 +37,9 @@ cd "$REPO_ROOT" || exit 1
 if [ "${1:-}" = --archive-verdicts ]; then
   [ $# -eq 1 ] || die "--archive-verdicts takes no other argument"
   archive_verdicts_now; exit
+fi
+if [ "${1:-}" = --tune-status ]; then
+  shift; exec bash "$REPO_ROOT/scripts/lib/tune-status.sh" "$@"
 fi
 if [ "${1:-}" = --coderabbit ]; then
   [ $# -eq 1 ] || die "--coderabbit takes no other argument"
@@ -107,7 +112,7 @@ while [ $# -gt 0 ]; do
     --fail-on)      FAIL_ON="$2"; shift ;;
     --no-analyzers) RUN_ANALYZERS="0" ;;
     --parallel)     MAX_PARALLEL="$2"; shift ;;
-    -h|--help)      sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help)      sed -n '2,24p' "$0"; exit 0 ;;
     -*)             die "unknown flag: $1" ;;
     *)              [ -n "$1" ] || die "empty base ref — name a branch or commit, or omit it to diff against the default base"
                     BASE="$1" ;;
@@ -565,6 +570,12 @@ for lens in $launched; do
     # whose truncated output salvage_json scavenged, still leaves a valid JSON object.
     # Its findings are kept — its area is still unreviewed.
     warn "lens '$lens' exited rc=$rc — keeping its $n finding(s), but its area is unreviewed"
+    failed_lenses="$failed_lenses $lens"
+  elif ! grep -Eq '^ (succeeded|exited -?[0-9]+) in .+:$' "$OUT/log-$lens.txt" 2>/dev/null; then
+    # The diff reaches a lens only through a command it runs, so a lens that ran none
+    # never saw the change, whatever it printed: its tools failed, as in #170.
+    errs="$(grep -c 'tools::router' "$OUT/log-$lens.txt" 2>/dev/null)"
+    warn "lens '$lens' executed no command, so it never read the change (${errs:-0} tool-router error(s) in its log) — keeping its $n finding(s), but its area is unreviewed"
     failed_lenses="$failed_lenses $lens"
   else
     info "  ← lens '$lens': $n finding(s) (rc=$rc)"
