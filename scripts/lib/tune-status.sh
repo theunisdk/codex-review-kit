@@ -78,7 +78,8 @@ else
     touch -t "$stamp" "$TMP/ref" 2>/dev/null || unknown "cannot stamp the time of the last learnings.md commit"
     SINCE="the last learnings.md commit on $(date -r "$TMP/ref" +%Y-%m-%d 2>/dev/null) (never tuned)"
   else
-    touch -t 197001010000 "$TMP/ref" 2>/dev/null || unknown "cannot create a reference time"
+    never_tuned_year=1970
+    touch -t "${never_tuned_year}01010000" "$TMP/ref" 2>/dev/null || unknown "cannot create a reference time"
     SINCE="the start (never tuned)"
   fi
 fi
