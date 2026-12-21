@@ -4222,7 +4222,7 @@ test_tune_status_counts_what_a_tune_can_act_on() {
   assert "ts1: 13 from two PRs are due, exit 2" \
     sh -c '[ "$2" -eq 2 ] && grep -qx "review-tune: due — 13 local rejections from 2 PRs, 0 CodeRabbit findings rejected from 0 PRs since the start (never tuned); run /review-tune" "$1"' _ "$LOG" "$rc"
   assert "ts1: --explain lists each counted finding on stderr" \
-    sh -c 'grep -qF "feat/b	src/b.ts	b noise" "$1" && ! grep -q "flaky" "$1" && [ "$(wc -l < "$2")" = 1 ]' _ "$LOG.err" "$LOG"
+    sh -c 'grep -qF "feat/b	src/b.ts	b noise" "$1" && ! grep -q "flaky" "$1" && [ "$(wc -l < "$2")" -eq 1 ]' _ "$LOG.err" "$LOG"
 
   # The marker resets the count: only history archived after it counts.
   touch "$TH/tune-last"; sleep 1

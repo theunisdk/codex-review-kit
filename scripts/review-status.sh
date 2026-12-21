@@ -51,18 +51,20 @@ TMP="$(mktemp -d)" || { echo "error: no temp dir" >&2; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 # lookup <out> <cmd>… — cmd's stdout into <out>, in a process group of its own, so a
 # lookup past WAIT seconds is stopped with every process it started (git's transport).
-lookup() {
-  local out="$1" pid waited=0; shift
-  set -m; "$@" > "$out" 2>/dev/null & pid=$!; set +m
-  while kill -0 "$pid" 2>/dev/null; do
+# A subshell with no stderr: bash 3.2 reports a killed job on stderr.
+lookup() (
+  out="$1"; waited=0; shift
+  exec 2>/dev/null
+  set -m; "$@" > "$out" & pid=$!; set +m
+  while kill -0 "$pid"; do
     if [ "$waited" -ge "$WAIT" ]; then
-      kill -TERM -- "-$pid" 2>/dev/null; sleep 1; kill -KILL -- "-$pid" 2>/dev/null
-      wait "$pid" 2>/dev/null; return 124
+      kill -TERM -- "-$pid"; sleep 1; kill -KILL -- "-$pid"
+      wait "$pid"; exit 124
     fi
     sleep 1; waited=$((waited + 1))
   done
   wait "$pid"
-}
+)
 lookup "$TMP/latest" bash "$KIT/scripts/review-update.sh" --latest-release
 LATEST="$(head -n1 "$TMP/latest" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+')" || LATEST=""
 
