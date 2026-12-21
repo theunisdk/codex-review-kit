@@ -1967,11 +1967,11 @@ test_synced_files_hold_no_account_like_numbers() {
   files="$(printf '%s' "$files" | grep . | sort -u)"
   hits="$(cd "$KIT" && set -f && IFS='
 ' && grep -nE '(^|[^0-9])[0-9]{12}([^0-9]|$)' -- $files 2>&1)"; rc=$?
-  assert "u21: cp block parsed" test -n "$paths"
-  assert "u21: every copied path names a file (empty:${empty:- none})" test -z "$empty"
-  assert "u21: the synced files include scripts/lib/tune-status.sh" \
+  assert "u22: cp block parsed" test -n "$paths"
+  assert "u22: every copied path names a file (empty:${empty:- none})" test -z "$empty"
+  assert "u22: the synced files include scripts/lib/tune-status.sh" \
     sh -c 'printf "%s\n" "$1" | grep -qx "scripts/lib/tune-status.sh"' _ "$files"
-  assert "u21: no synced file holds a 12-digit number (${hits:-none})" \
+  assert "u22: no synced file holds a 12-digit number (${hits:-none})" \
     sh -c '[ "$1" -eq 1 ] && [ -z "$2" ]' _ "$rc" "$hits"
 }
 
