@@ -43,6 +43,16 @@ Hunt specifically for:
   the strict rules the same document states for the same input, each signature or
   type one section defines against every other section's use, and each command
   example against its parser.
+- **Design docs in the diff** — when the diff adds or changes a spec, plan or
+  design doc, check what it would build, not only whether it agrees with
+  itself: each stated bound counts the unit its enforcing cap counts (answers
+  are not turns, characters are not bytes); each routing or eligibility list
+  repeats every precondition the prose states elsewhere; a fallback covers the
+  step failing for any reason, not only the cases it names, including after
+  part of the output has already gone out; a cut or truncation never drops the
+  tail of user-written text that can carry an instruction; a cancel, forget or
+  delete says what happens to the work in flight; and an ordered rollback or
+  switch-off between two sides drains or waits out each queue between them.
 - **Debug residue** — `console.log`, `print`, `dbg!`, commented-out code, a
   hardcoded local URL, credentials in a fixture, `.only` or `.skip` left on a test,
   a temporarily loosened timeout or assertion.
