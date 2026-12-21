@@ -147,7 +147,10 @@ date, and `--check` warns while it is out of date.
 name) and on demand. When the spoke is behind, it runs the updater pinned to the
 latest release on the branch `review-kit-sync` and opens one PR, "sync review
 kit to vX.Y.Z". A newer release retitles and force-pushes that PR; if the PR
-carries commits the sync did not make, the job refuses and fails. A sync PR
+carries commits the sync did not make, the job refuses and fails. While the
+PR waits, each run says how long it has been open, and once it has waited more
+than 7 days the job fails, retitled or not, so a stalled rollout turns the
+spoke's Actions run red rather than staying green for weeks. A sync PR
 closed unmerged declines that release until the next one. Nothing merges,
 approves or enables auto-merge: a human reviews every sync. The PR body names
 synced files whose local edits the sync overwrote, lifts each skipped release's
@@ -172,7 +175,13 @@ after the sync PR that delivers it has merged.
 
 Every failure fails the job: hub unreachable, no release tag, a failed or empty
 sync, a release-notes lookup that errors, a refused push, a `gh` error, a run
-from a branch other than the default. Actions must be allowed to open PRs:
+from a branch other than the default, and a sync PR open more than 7 days.
+
+In the hub, `scripts/review-status.sh` shows every spoke's rollout at once:
+installed release against the hub's latest tag, the open sync PR and its age,
+`--tune-status`, the last tune, and the newest verdict and postmortem. It takes
+spoke paths, or `--roots <dir>…` to find each clone with a `.review/kit-version`
+one level below. Actions must be allowed to open PRs:
 Settings > Actions > General > Workflow permissions > "Allow GitHub Actions to
 create and approve pull requests" (in an organization, the org-level setting
 first). A PR opened with the default token starts no workflows, so CI waits for
@@ -395,13 +404,51 @@ At the end of a run that read every store, `/review-tune` touches the empty
 file `review-history/tune-last`, whether it proposed edits, they were
 declined, or there was nothing to tune. Its mtime is the time that run
 started, so history archived while it waited for approval still counts. It is
-the last tune, which
-`tdk-2-push-review` compares with the history to decide whether a tune is due.
+the last tune, which `./scripts/review.sh --tune-status` compares with the
+history to decide whether a tune is due.
 Once the marker exists it alone is the last tune; the last commit touching
 `.review/learnings.md` counts only in a clone with no marker, because other
 commits touch that file too.
 A run that stopped early or left a store unread does not touch it, and a
 failed write is reported as `tune marker NOT written`.
+
+`./scripts/review.sh --tune-status` prints one line and exits with its code;
+`--explain` adds each finding it counted, on stderr. `tdk-2-push-review` and the
+hub's `scripts/review-status.sh` read it:
+
+| Line | Exit |
+|---|---|
+| `review-tune: not due — <counts> since <the last tune> (due at 10 from 2+ PRs…)` | 0 |
+| `review-tune: due — <counts> since <the last tune>; run /review-tune` | 2 |
+| `review-tune: unknown — <why>` | 1 |
+
+It counts only what a tune can act on, in the files of `review-history/` newer
+than the last tune:
+
+- **Local rejections**: each `REJECT` row of a code or spec verdict, keyed by
+  mode, branch, file and the finding's wording, so a verdict re-archived after
+  a re-review, or re-adjudicated, counts it once. A `Same as Fn` row counts only
+  when `Fn` itself was not counted. A row the branch's verdicts also `FIX`
+  counts not at all: a tune never suppresses what produced a fix. A verdict
+  with no table counts the `N rejected` of its summary line.
+- **CodeRabbit rejections**, only where CodeRabbit gates the repo: each finding
+  a postmortem record marks `"author": "rejected"` with no `local_id`, once per
+  PR, file and wording. They never reach `learnings.md`; a class of them is a
+  `.coderabbit.yaml` instruction the tune can propose. A repo that declares
+  `CodeRabbit: none` has no such file, so they do not count there. A record
+  rewritten after the tune counts again unless its PR merged before the tune.
+
+Each track is due on its own once it holds 10 findings (`TUNE_DUE_MIN`) from
+at least 2 PRs, branches standing in for PRs on the local side: a suppression
+needs a class that recurs, and a single PR's rejections, however many, are one
+review's judgement. A reworded repeat within one branch still counts twice;
+the PR floor keeps that from making a tune due alone. The line says
+`unknown`, never a count of 0, when the history directory, a file in it or the
+marker cannot be read, when a verdict has neither a table nor a count, when a
+record holds no readable JSON, or when whether the repo declares
+`CodeRabbit: none` cannot be read. A clone with no `review-history/` is
+`not due`. With no marker, the last tune is the last commit touching
+`.review/learnings.md`, and with none of those either, everything counts.
 
 **Coverage up** (`/review-postmortem <PR>`, in a repo that uses CodeRabbit;
 see [No CodeRabbit](#no-coderabbit)): CodeRabbit's findings are scored
@@ -504,6 +551,7 @@ scripts/               all synced
   lib/analyzers.sh     generic analyzer collection; defers to analyzers.local.sh
   lib/path-rules.sh    the CodeRabbit path_instructions that match the diff, for the lenses
   lib/review-lessons.sh file postmortem hub proposals as hub `lesson` issues (run by /review-tune)
+  lib/tune-status.sh   is /review-tune due? (run by review.sh --tune-status)
 .claude/               synced: /review, /review-tune, /review-postmortem + skill
 .codex/                synced: optional interactive-Codex skill
 .claude-plugin/        synced: plugin manifests
@@ -514,6 +562,7 @@ scripts/               all synced
 .github/workflows/review-kit-sync.yml
                        REPO-OWNED  weekly release check, seeded by --init
 templates/             hub only: seeds for the repo-owned files (--init)
+scripts/review-status.sh  hub only: every spoke's release, sync PR, tune and history dates
 ```
 
 ## Notes and gotchas

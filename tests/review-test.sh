@@ -8,6 +8,7 @@
 # stub at per-lens fixtures, and asserts on the report the run leaves behind.
 #
 #   ./tests/review-test.sh
+#   REVIEW_TEST_ONLY='<regex>' ./tests/review-test.sh   # only the tests it matches
 #
 # Exit codes: 0 all passed · 1 at least one assertion failed
 # ---------------------------------------------------------------------------
@@ -29,6 +30,8 @@ assert_not() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$d"; els
 # in $CODEX_STUB_DIR/<lens>.rc (default 0), and prints the token count in
 # $CODEX_STUB_DIR/<lens>.tokens as codex does. `codex login status` succeeds.
 # $CODEX_STUB_DIR/on-<lens>, when executable, runs first in the lens's directory.
+# It logs one executed command as codex does, unless $CODEX_STUB_DIR/<lens>.noexec
+# exists: then it logs that file's text instead (a lens whose tools all failed).
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/codex" <<'EOF'
 #!/usr/bin/env bash
@@ -40,6 +43,8 @@ while [ $# -gt 0 ]; do
 done
 lens="$(basename "$out" .json)"; lens="${lens#out-}"
 [ ! -x "$CODEX_STUB_DIR/on-$lens" ] || "$CODEX_STUB_DIR/on-$lens"
+if [ -f "$CODEX_STUB_DIR/$lens.noexec" ]; then cat "$CODEX_STUB_DIR/$lens.noexec"
+else printf "codex\nreading the diff\nexec\n/bin/bash -lc 'cat .review/raw/diff.patch' in %s\n succeeded in 0ms:\n" "$PWD"; fi
 [ -n "$out" ] && [ -f "$CODEX_STUB_DIR/$lens.json" ] && cp "$CODEX_STUB_DIR/$lens.json" "$out"
 [ -f "$CODEX_STUB_DIR/$lens.tokens" ] && printf 'tokens used\n%s\n' "$(cat "$CODEX_STUB_DIR/$lens.tokens")"
 rc=0
@@ -99,6 +104,8 @@ run_review() { # run_review <dir> <stubdir> <review.sh args...>; output in $LOG
 
 # --- tests -----------------------------------------------------------------
 assert "review.sh parses (bash -n)" bash -n "$KIT/scripts/review.sh"
+assert "review-sync.sh, review-status.sh and lib/tune-status.sh parse (bash -n)" \
+  sh -c 'bash -n "$1/scripts/review-sync.sh" && bash -n "$1/scripts/review-status.sh" && bash -n "$1/scripts/lib/tune-status.sh"' _ "$KIT"
 
 # A branch changing only tracked .review/ sources must still be reviewed:
 # those files are review INPUTS (rubric, prompts, config). Only the kit's
@@ -151,6 +158,40 @@ test_nonzero_rc_lens_marked_failed() {
     jq -e '[.findings[] | select(.title == "failed lens finding")] | length == 1' "$repo/.review/findings.json"
   assert "t2: clean lens findings retained" \
     jq -e '[.findings[] | select(.title == "clean lens finding")] | length == 1' "$repo/.review/findings.json"
+}
+
+# #170: a lens whose every tool call failed prints {"findings":[]} and exits 0.
+# It executed no command, so it never read the diff: it must fail the run, not
+# pass as a lens that read the change and found nothing.
+test_lens_that_ran_no_command_is_failed() {
+  local repo="$WORK/t170" stub="$WORK/t170-stub"
+  make_repo "$repo"; mkdir -p "$stub"
+  printf '{"findings":[]}' > "$stub/correctness.json"
+  printf '{"findings":[]}' > "$stub/security.json"
+  printf 'codex\nreading the diff\nERROR codex_core::tools::router: error=gRPC code-mode host timed out waiting for session opening response\nERROR codex_core::tools::router: error=gRPC code-mode host timed out waiting for session opening response\ncodex\n{"findings":[]}\ntokens used\n12345\n' \
+    > "$stub/security.noexec"
+  ( cd "$repo" && printf 'change\n' >> src.txt && git add -A && git commit -qm 'source change' )
+  run_review "$repo" "$stub" --lenses correctness,security; local rc=$?
+  local fj="$repo/.review/findings.json"
+  assert     "t170: run exits 0" test "$rc" -eq 0
+  assert     "t170: the lens that ran no command is in lenses_failed" jq -e '.lenses_failed == ["security"]' "$fj"
+  assert     "t170: complete is false" jq -e '.complete == false' "$fj"
+  assert     "t170: the warning says it never read the change and counts the router errors" \
+    grep -qF "lens 'security' executed no command, so it never read the change (2 tool-router error(s)" "$LOG"
+  assert     "t170: findings.md says the run is incomplete" grep -qF 'INCOMPLETE REVIEW' "$repo/.review/findings.md"
+  assert_not "t170: no clean-result line" grep -qF 'No findings above the confidence threshold' "$repo/.review/findings.md"
+
+  # Every lens on a non-empty diff, none of which ran a command: the whole run fails.
+  cp "$stub/security.noexec" "$stub/correctness.noexec"
+  run_review "$repo" "$stub" --lenses correctness,security
+  assert     "t170: all lenses without a command still leave complete:false" \
+    jq -e '.complete == false and (.lenses_failed | sort) == ["correctness","security"]' "$fj"
+
+  # A command that exited non-zero was still executed: the lens read something.
+  printf 'exec\n/bin/bash -lc missing in /r\n exited 127 in 3ms:\n' > "$stub/security.noexec"
+  rm "$stub/correctness.noexec"
+  run_review "$repo" "$stub" --lenses correctness,security
+  assert     "t170: a lens whose command exited non-zero ran a command" jq -e '.complete == true and .lenses_failed == []' "$fj"
 }
 
 # Every lens crashing WITH parseable output must still reach the merge and
@@ -2337,6 +2378,7 @@ test_install_reports_the_sync_workflow() {
 
 # --- review-sync.sh ------------------------------------------------------------
 # gh stub: answers from $GH_STUB — open.json / closed.json for `pr list --state`,
+# projected onto the fields `--json` asks for,
 # commits.json for `pr view`, notes/<tag>.md for `release view` (else
 # release.err, else "release not found"), list.err / create.err / edit.err to
 # fail `pr list` / `pr create` / `pr edit` with that text. --jq is applied
@@ -2346,9 +2388,9 @@ mkdir -p "$WORK/gh-bin"
 cat > "$WORK/gh-bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_STUB/calls"
-jqx=""; body=""; state=""; prev=""
+jqx=""; body=""; state=""; fields=""; prev=""
 for a in "$@"; do
-  case "$prev" in --jq) jqx="$a" ;; --body-file) body="$a" ;; --state) state="$a" ;; esac
+  case "$prev" in --jq) jqx="$a" ;; --body-file) body="$a" ;; --state) state="$a" ;; --json) fields="$a" ;; esac
   prev="$a"
 done
 [ -z "$body" ] || cp "$body" "$GH_STUB/body.md"
@@ -2357,7 +2399,9 @@ case "$1 $2" in
   "pr list")
     [ ! -f "$GH_STUB/list.err" ] || { cat "$GH_STUB/list.err" >&2; exit 1; }
     f="$GH_STUB/$state.json"; [ -f "$f" ] || f="$GH_STUB/empty.json"
-    emit "$f" ;;
+    # gh returns only the fields --json asks for
+    jq --arg f "$fields" '[.[] | with_entries(select(.key as $k | $f | split(",") | index($k)))]' "$f" > "$GH_STUB/list.json"
+    emit "$GH_STUB/list.json" ;;
   "pr view")
     [ ! -f "$GH_STUB/view.err" ] || { cat "$GH_STUB/view.err" >&2; exit 1; }
     emit "$GH_STUB/commits.json" ;;
@@ -2409,6 +2453,7 @@ run_sync() { # run_sync [VAR=val ...] — scripts/review-sync.sh in $SPOKE; outp
   ( cd "$SPOKE" && env -i HOME="$WORK/nohome" PATH="$WORK/gh-bin:$PATH" GH_STUB="$GH_STUB" GIT_CONFIG_NOSYSTEM=1 \
       REVIEW_KIT_REPO=theunisdk/codex-review-kit "$@" bash scripts/review-sync.sh ) > "$LOG" 2>&1
 }
+days_ago() { jq -rn --argjson d "$1" 'now - $d * 86400 - 60 | todate'; } # an ISO time, as gh prints createdAt
 origin_has_branch() { git --git-dir="$SORIGIN" rev-parse -q --verify refs/heads/review-kit-sync >/dev/null; }
 origin_release() { git --git-dir="$SORIGIN" show "$1:.review/kit-version" | sed -n 's/^release: //p'; }
 gh_calls() { grep -c -- "$1" "$GH_STUB/calls" 2>/dev/null; }
@@ -2478,7 +2523,7 @@ test_sync_updates_the_open_pr() {
   sync_world s3 v0.9.0
   run_sync
   local oid; oid="$(git --git-dir="$SORIGIN" rev-parse review-kit-sync)"
-  printf '[{"number":12,"title":"sync review kit to v0.11.0","url":"https://github.com/acme/spoke/pull/12","isCrossRepository":false}]\n' > "$GH_STUB/open.json"
+  printf '[{"number":12,"title":"sync review kit to v0.11.0","url":"https://github.com/acme/spoke/pull/12","isCrossRepository":false,"createdAt":"%s"}]\n' "$(days_ago 1)" > "$GH_STUB/open.json"
   run_sync; local rc=$?
   assert "s3: an open PR for the latest exits 0" test "$rc" -eq 0
   assert "s3: says the release is waiting in it" grep -q 'v0.11.0 is waiting in sync PR #12' "$LOG"
@@ -2501,7 +2546,7 @@ test_sync_updates_the_open_pr() {
 
   hub_release "$SHUB" v0.13.0
   oid="$(git --git-dir="$SORIGIN" rev-parse review-kit-sync)"
-  printf '[{"number":12,"title":"sync review kit to v0.12.0","url":"u","isCrossRepository":false}]\n' > "$GH_STUB/open.json"
+  printf '[{"number":12,"title":"sync review kit to v0.12.0","url":"u","isCrossRepository":false,"createdAt":"%s"}]\n' "$(days_ago 1)" > "$GH_STUB/open.json"
   printf '{"headRefOid":"%s","commits":[{"oid":"a","messageBody":"Review-Kit-Sync: v0.12.0"},{"oid":"b","messageBody":""}]}\n' "$oid" > "$GH_STUB/commits.json"
   run_sync; rc=$?
   assert "s3: a human commit on the PR fails the run" test "$rc" -ne 0
@@ -2528,6 +2573,44 @@ test_sync_updates_the_open_pr() {
   assert "s3: a failed PR edit fails the run" test "$rc" -ne 0
   assert "s3: and names the PR" grep -q 'cannot update sync PR #12: HTTP 422' "$LOG"
   assert_not "s3: no success line after a failed edit" grep -q 'updated sync PR' "$LOG"
+}
+
+# A sync PR that waits is reported with its age; one open more than 7 days
+# fails the job, so a stalled rollout turns the spoke's Actions run red.
+test_sync_stale_pr_fails() {
+  sync_world s10 v0.9.0
+  run_sync
+  local oid open sum="$WORK/s10-summary"; oid="$(git --git-dir="$SORIGIN" rev-parse review-kit-sync)"
+  open() { printf '[{"number":12,"title":"sync review kit to %s","url":"u12","isCrossRepository":false,"createdAt":"%s"}]\n' "$1" "$2" > "$GH_STUB/open.json"; }
+
+  open v0.11.0 "$(days_ago 6)"
+  run_sync; local rc=$?
+  assert     "s10: a PR waiting 6 days exits 0" test "$rc" -eq 0
+  assert     "s10: and says how long it has waited" grep -qxF 'review kit v0.11.0 is waiting in sync PR #12 (u12); installed: v0.9.0; open 6 day(s)' "$LOG"
+
+  open v0.11.0 "$(days_ago 8)"
+  run_sync GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$sum"; rc=$?
+  assert     "s10: a PR waiting 8 days fails the job" test "$rc" -eq 1
+  assert     "s10: the error names the PR, its age and the limit" \
+    grep -qF 'error: review kit v0.11.0 is waiting in sync PR #12 (u12); installed: v0.9.0; it has waited 8 day(s), over 7 days' "$LOG"
+  assert     "s10: as an Actions error annotation" grep -qF '::error title=review kit sync failed::' "$LOG"
+  assert     "s10: and in the job summary" grep -qF 'review kit sync **failed**' "$sum"
+  assert     "s10: the waiting PR is not re-pushed" test "$(git --git-dir="$SORIGIN" rev-parse review-kit-sync)" = "$oid"
+
+  open v0.11.0 "not-a-date"
+  run_sync; rc=$?
+  assert     "s10: an unreadable createdAt fails, not a green no-op" test "$rc" -ne 0
+  assert     "s10: and says so" grep -qF "cannot read how long sync PR #12 has been open (gh gave createdAt 'not-a-date')" "$LOG"
+
+  # A newer release updates an old PR in place, then still fails: the update is no merge.
+  hub_release "$SHUB" v0.12.0
+  open v0.11.0 "$(days_ago 30)"
+  printf '{"headRefOid":"%s","commits":[{"oid":"%s","messageBody":"Review-Kit-Sync: v0.11.0"}]}\n' "$oid" "$oid" > "$GH_STUB/commits.json"
+  run_sync; rc=$?
+  assert     "s10: the old PR is updated to the new release" grep -q -- 'pr edit 12 --base main --title sync review kit to v0.12.0' "$GH_STUB/calls"
+  assert     "s10: the branch carries v0.12.0" test "$(origin_release review-kit-sync)" = v0.12.0
+  assert     "s10: and the job still fails on its age" \
+    sh -c '[ "$2" -eq 1 ] && grep -qF "updated sync PR #12 (u12); it has waited 30 day(s), over 7 days" "$1"' _ "$LOG" "$rc"
 }
 
 # A sync PR closed unmerged for the latest release is a decision, not a gap.
@@ -2702,7 +2785,7 @@ test_sync_refuses_before_pushing() {
   assert     "s9: the foreign branch is untouched" test "$(git --git-dir="$SORIGIN" rev-parse review-kit-sync)" = "$oid"
 
   git -C "$SPOKE" checkout -q -f main
-  printf '[{"number":7,"title":"sync review kit to v0.10.0","url":"u","isCrossRepository":false}]\n' > "$GH_STUB/open.json"
+  printf '[{"number":7,"title":"sync review kit to v0.10.0","url":"u","isCrossRepository":false,"createdAt":"%s"}]\n' "$(days_ago 1)" > "$GH_STUB/open.json"
   printf 'HTTP 502: Bad Gateway\n' > "$GH_STUB/view.err"
   run_sync; rc=$?
   assert     "s9: a failed read of the open PR fails" test "$rc" -ne 0
@@ -4079,6 +4162,278 @@ test_review_tune_docs_name_the_marker() {
   assert "tm3: REVIEW.md names the marker" grep -qF '`review-history/tune-last`' "$KIT/REVIEW.md"
   assert "tm3: … as the last tune once it exists, before any learnings.md commit" \
     grep -qF 'Once the marker exists it alone is the last tune' "$KIT/REVIEW.md"
+}
+
+# --- review.sh --tune-status ------------------------------------------------------
+# tune_repo <dir> — the kit's scripts in a repo with one commit; $TH: its review history
+tune_repo() {
+  git init -q -b main "$1"
+  ( cd "$1" && mkdir -p scripts/lib && cp "$KIT/scripts/review.sh" scripts/ && cp "$KIT"/scripts/lib/*.sh scripts/lib/ \
+      && git -c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m base )
+  TH="$1/.git/review-history"
+}
+# tverdict <file> <branch> <row>… — a code verdict; each row "ID|file:line|finding|DISPOSITION"
+tverdict() {
+  local f="$TH/$1" br="$2" r; shift 2; mkdir -p "$TH"
+  { printf '# Review verdict — %s — abc1234 — 2026-12-01\n\n' "$br"
+    printf '| ID | Sev | Agree | File:line | Finding | Disposition | Reason |\n|----|-----|-------|-----------|---------|-------------|--------|\n'
+    for r in "$@"; do
+      IFS='|' read -r id loc what disp <<< "$r"
+      printf '| %s | medium | 1 | %s | %s | %s | why |\n' "$id" "$loc" "$what" "$disp"
+    done
+    printf '\n## Rejected\nreasons\n'; } > "$f"
+}
+# tpostmortem <pr> <finding-json>… — a postmortem record holding those CodeRabbit findings
+tpostmortem() {
+  local pr="$1"; shift; mkdir -p "$TH"
+  { printf '# Postmortem — PR #%s\n\n```json\n' "$pr"
+    printf '%s\n' "$@" | jq -s --argjson pr "$pr" '{schema: "review-postmortem/v1", pr: $pr, date: "2026-12-01T00:00:00Z", status: "scored", findings: .}'
+    printf '```\n'; } > "$TH/postmortem-pr$pr.md"
+}
+tune_status() { # tune_status <dir> [args] — output in $LOG, exit code returned
+  LOG="$1.tune.log"
+  ( cd "$1" && bash scripts/review.sh --tune-status "${@:2}" ) > "$LOG" 2> "$LOG.err"
+}
+rejects() { # rejects <prefix> <n> — n REJECT rows in distinct files
+  local i; for i in $(seq 1 "$2"); do printf '%s\n' "R$i|src/$1$i.ts:$i|$1 noise number $i|REJECT"; done
+}
+
+test_tune_status_counts_what_a_tune_can_act_on() {
+  local repo="$WORK/ts1"; tune_repo "$repo"
+  tune_status "$repo"; local rc=$?
+  assert "ts1: no review history is not due" sh -c '[ "$2" -eq 0 ] && grep -qx "review-tune: not due — no review history in this clone yet" "$1"' _ "$LOG" "$rc"
+
+  # One PR's rejections, however many, are one review's judgement.
+  local rows=(); while IFS= read -r r; do rows+=("$r"); done < <(rejects a 12)
+  tverdict code-a1.md feat/a "${rows[@]}"
+  tune_status "$repo"; rc=$?
+  assert "ts1: 12 rejections from one PR are not due" \
+    sh -c '[ "$2" -eq 0 ] && grep -qF "review-tune: not due — 12 local rejections from 1 PR, 0 CodeRabbit findings rejected from 0 PRs since the start (never tuned)" "$1"' _ "$LOG" "$rc"
+
+  # The same verdict re-archived after a re-review, a Same-as row and a fixed row add nothing.
+  tverdict code-a2.md feat/a "${rows[@]}" "S1|src/a1.ts:1|Same as R1|REJECT" "X1|src/fixed.ts:3|flaky thing|REJECT"
+  tverdict code-a3.md feat/a "X1|src/fixed.ts:9|Flaky thing.|FIX"
+  tune_status "$repo"; rc=$?
+  assert "ts1: re-archived, same-as and later-fixed rows are not counted again" \
+    sh -c '[ "$2" -eq 0 ] && grep -qF "12 local rejections from 1 PR" "$1"' _ "$LOG" "$rc"
+
+  tverdict code-b1.md feat/b "R1|src/b.ts:1|b noise|REJECT"
+  tune_status "$repo" --explain; rc=$?
+  assert "ts1: 13 from two PRs are due, exit 2" \
+    sh -c '[ "$2" -eq 2 ] && grep -qx "review-tune: due — 13 local rejections from 2 PRs, 0 CodeRabbit findings rejected from 0 PRs since the start (never tuned); run /review-tune" "$1"' _ "$LOG" "$rc"
+  assert "ts1: --explain lists each counted finding on stderr" \
+    sh -c 'grep -qF "feat/b	src/b.ts	b noise" "$1" && ! grep -q "flaky" "$1" && [ "$(wc -l < "$2")" -eq 1 ]' _ "$LOG.err" "$LOG"
+
+  # The marker resets the count: only history archived after it counts.
+  touch "$TH/tune-last"; sleep 1
+  tverdict code-c1.md feat/c "R1|src/c.ts:1|c noise|REJECT"
+  tune_status "$repo"; rc=$?
+  assert "ts1: after the marker only newer history counts" \
+    sh -c '[ "$2" -eq 0 ] && grep -qF "not due — 1 local rejections from 1 PR, 0 CodeRabbit findings rejected from 0 PRs since the last tune on " "$1"' _ "$LOG" "$rc"
+
+  # A verdict with no table counts its summary's N rejected.
+  printf '# Review verdict — feat/d — d1 — 2026-12-02\n\n3 findings · 0 fixed · 0 logged · 11 rejected · 0 escalated\n' > "$TH/code-d1.md"
+  tune_status "$repo"; rc=$?
+  assert "ts1: a tableless verdict counts its N rejected" \
+    sh -c '[ "$2" -eq 2 ] && grep -qF "due — 12 local rejections from 2 PRs" "$1"' _ "$LOG" "$rc"
+}
+
+# A file holding several verdicts is read verdict by verdict; a table that is not a
+# findings table neither hides an `N rejected` count nor passes for one.
+test_tune_status_reads_each_verdict_of_a_file() {
+  local repo="$WORK/ts5" rc; tune_repo "$repo"
+  local rows=(); while IFS= read -r r; do rows+=("$r"); done < <(rejects m 10)
+  tverdict code-m1.md feat/m1 "${rows[@]:0:5}"; tverdict code-m2.md feat/m2 "${rows[@]:5:5}"
+  cat "$TH/code-m1.md" "$TH/code-m2.md" > "$TH/code-both.md"; rm "$TH/code-m1.md" "$TH/code-m2.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: two verdicts in one file are two PRs" \
+    sh -c '[ "$2" -eq 2 ] && grep -qF "due — 10 local rejections from 2 PRs" "$1"' _ "$LOG" "$rc"
+  rm "$TH/code-both.md"
+
+  printf '# Review verdict — feat/n — n1 — 2026-12-02\n\n0 fixed · 3 rejected\n\n| Check | Result |\n|---|---|\n| tests | pass |\n' > "$TH/code-n.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: an unrelated table does not hide the summary count" \
+    sh -c '[ "$2" -eq 0 ] && grep -qF "not due — 3 local rejections from 1 PR" "$1"' _ "$LOG" "$rc"
+  printf '# Review verdict — feat/n — n1 — 2026-12-02\n\n| Check | Result |\n|---|---|\n| tests | pass |\n' > "$TH/code-n.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: … nor passes for a findings table" sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown — code-n.md has neither" "$1"' _ "$LOG" "$rc"
+
+  : > "$TH/code-n.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: an empty verdict file is unknown, not 0" sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown — code-n.md has neither" "$1"' _ "$LOG" "$rc"
+
+  # A verdict that rejected nothing is no PR toward the floor.
+  rows=(); while IFS= read -r r; do rows+=("$r"); done < <(rejects z 10)
+  tverdict code-z.md feat/z "${rows[@]}"
+  printf '# Review verdict — feat/y — y1 — 2026-12-02\n\n2 fixed · 0 rejected\n' > "$TH/code-n.md"
+  tune_status "$repo"; rc=$?
+  assert "ts5: a 0 rejected verdict adds no PR" \
+    sh -c '[ "$2" -eq 0 ] && grep -qF "not due — 10 local rejections from 1 PR" "$1"' _ "$LOG" "$rc"
+  rm "$TH/code-z.md"
+
+  printf '# Review verdict — feat/n — n1 — 2026-12-02\n\n1000000000 rejected\n' > "$TH/code-n.md"
+  tverdict code-o.md feat/o "R1|src/o.ts:1|o|REJECT"
+  tune_status "$repo"; rc=$?
+  assert "ts5: a huge summary count is a number, not a billion rows" \
+    sh -c '[ "$2" -eq 2 ] && grep -qF "due — 1000000001 local rejections from 2 PRs" "$1"' _ "$LOG" "$rc"
+}
+
+test_tune_status_coderabbit_findings() {
+  local repo="$WORK/ts2" i; tune_repo "$repo"
+  local rec=(); for i in $(seq 1 6); do rec+=("{\"file\":\"src/f$i.ts\",\"summary\":\"nit $i\",\"local_id\":null,\"author\":\"rejected\"}"); done
+  tpostmortem 1 "${rec[@]}" '{"file":"src/x.ts","summary":"raised locally too","local_id":"F2","author":"rejected"}' \
+    '{"file":"src/y.ts","summary":"real bug","local_id":null,"author":"fixed"}'
+  tpostmortem 2 "${rec[@]:0:4}" '{"file":"src/z.ts","summary":"another nit","local_id":null,"author":"rejected"}'
+  tune_status "$repo"; local rc=$?
+  assert "ts2: CodeRabbit rejections no lens raised count where CodeRabbit gates" \
+    sh -c '[ "$2" -eq 2 ] && grep -qF "due — 0 local rejections from 0 PRs, 11 CodeRabbit findings rejected from 2 PRs" "$1"' _ "$LOG" "$rc"
+
+  printf 'CodeRabbit: none\n' > "$repo/AGENTS.md"
+  tune_status "$repo"; rc=$?
+  assert "ts2: in a CodeRabbit: none repo they do not count" \
+    sh -c '[ "$2" -eq 0 ] && grep -qx "review-tune: not due — 0 local rejections from 0 PRs since the start (never tuned) (due at 10 from 2+ PRs)" "$1"' _ "$LOG" "$rc"
+  rm "$repo/AGENTS.md"
+
+  # A record rewritten after the tune counts again only if its PR merged after it.
+  touch -t 202601010000 "$TH/tune-last"
+  ( cd "$repo" && GIT_COMMITTER_DATE=2025-06-01T00:00:00Z \
+      git -c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m 'one (#1)' )
+  tune_status "$repo"; rc=$?
+  assert "ts2: a rewritten record of a PR merged before the tune is skipped" \
+    sh -c '[ "$2" -eq 0 ] && grep -qF "5 CodeRabbit findings rejected from 1 PR since the last tune on 2026-01-01" "$1"' _ "$LOG" "$rc"
+}
+
+test_tune_status_unreadable_is_unknown() {
+  local repo="$WORK/ts3"; tune_repo "$repo"
+  mkdir -p "$TH"; printf '# Review verdict — feat/a — a — 2026-12-01\n\nno table, no count\n' > "$TH/code-a.md"
+  tune_status "$repo"; local rc=$?
+  assert "ts3: a verdict with neither table nor count is unknown, exit 1" \
+    sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown — code-a.md has neither a findings table nor" "$1"' _ "$LOG" "$rc"
+  rm "$TH/code-a.md"
+
+  printf '# Postmortem\n\n```json\n{"schema": "review-postmortem/v1", "findings": [\n```\n' > "$TH/postmortem-pr4.md"
+  tune_status "$repo"; rc=$?
+  assert "ts3: a record with broken JSON is unknown" \
+    sh -c '[ "$2" -eq 1 ] && grep -qx "review-tune: unknown — postmortem-pr4.md holds no readable review-postmortem/v1 record" "$1"' _ "$LOG" "$rc"
+  rm "$TH/postmortem-pr4.md"
+
+  mkdir "$TH/tune-last"
+  tune_status "$repo"; rc=$?
+  assert "ts3: a marker that is not a file is unknown" sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown — .*tune-last is not a file" "$1"' _ "$LOG" "$rc"
+  rmdir "$TH/tune-last"
+
+  mkdir "$repo/AGENTS.md"
+  tune_status "$repo"; rc=$?
+  assert "ts3: an unreadable CodeRabbit declaration is unknown" sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown — AGENTS.md cannot be read" "$1"' _ "$LOG" "$rc"
+  rmdir "$repo/AGENTS.md"
+
+  if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$TH"
+    tune_status "$repo"; rc=$?
+    chmod 755 "$TH"
+    assert "ts3: an unreadable history is unknown, never 0" \
+      sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown — .*review-history cannot be read" "$1" && ! grep -q " 0 " "$1"' _ "$LOG" "$rc"
+  else
+    skip_test "ts3: an unreadable history (running as root)"
+  fi
+  rm -rf "$TH"; printf 'x\n' > "$TH"
+  tune_status "$repo"; rc=$?
+  assert "ts3: a review-history that is a file is unknown" sh -c '[ "$2" -eq 1 ] && grep -q "^review-tune: unknown" "$1"' _ "$LOG" "$rc"
+}
+
+test_tune_status_docs() {
+  assert "ts4: REVIEW.md documents --tune-status with its exit codes" \
+    sh -c 'grep -qF "./scripts/review.sh --tune-status" "$1" && grep -qF "| \`review-tune: due — <counts> since <the last tune>; run /review-tune\` | 2 |" "$1"' _ "$KIT/REVIEW.md"
+  assert "ts4: review.sh's header names the mode and its exit codes" \
+    grep -qF -- '--tune-status: 0 not due · 2 due · 1 unknown' "$KIT/scripts/review.sh"
+}
+
+# --- review-status.sh ---------------------------------------------------------------
+# A gh stub that answers `pr list` from $ST_GH/<spoke name>.json, projected onto
+# the fields --json asks for, or fails with $ST_GH/<spoke name>.err, or hangs
+# when $ST_GH/<spoke name>.hang exists; every call is logged to $ST_GH/calls.
+mkdir -p "$WORK/st-bin"
+cat > "$WORK/st-bin/gh" <<'EOF'
+#!/usr/bin/env bash
+n="${PWD##*/}"; printf '%s %s\n' "$n" "$*" >> "$ST_GH/calls"
+jqx=""; fields=""; prev=""
+for a in "$@"; do case "$prev" in --jq) jqx="$a" ;; --json) fields="$a" ;; esac; prev="$a"; done
+[ ! -f "$ST_GH/$n.hang" ] || { echo "$$" >> "$ST_GH/hung.pids"; exec sleep 60; }
+[ ! -f "$ST_GH/$n.err" ] || { cat "$ST_GH/$n.err" >&2; exit 1; }
+f="$ST_GH/$n.json"; [ -f "$f" ] || { echo '[]' > "$ST_GH/empty.json"; f="$ST_GH/empty.json"; }
+jq --arg f "$fields" '[.[] | with_entries(select(.key as $k | $f | split(",") | index($k)))]' "$f" > "$ST_GH/$n.out"
+if [ -n "$jqx" ]; then jq -r "$jqx" "$ST_GH/$n.out"; else cat "$ST_GH/$n.out"; fi
+EOF
+chmod +x "$WORK/st-bin/gh"
+
+test_review_status_table() {
+  local root="$WORK/st-root" hub="$WORK/st-hub" out="$WORK/st.out" i; ST_GH="$WORK/st-gh"
+  mkdir -p "$root" "$ST_GH"
+  make_hub "$hub"; hub_release "$hub" v0.9.0; hub_release "$hub" v0.10.0
+  for i in old current broken; do
+    tune_repo "$root/$i"
+    mkdir -p "$root/$i/.review"; printf 'kit: file://%s abc\nref: v0.9.0\nrelease: v0.9.0\n' "$hub" > "$root/$i/.review/kit-version"
+  done
+  printf 'release: v0.10.0\n' > "$root/current/.review/kit-version"
+  rm "$root/old/scripts/lib/tune-status.sh"   # a spoke on a kit from before it: the hub's copy judges it
+  mkdir "$root/not-a-spoke"
+  # old: a sync PR 9 days open, a due tune, history dated
+  printf '[{"number":7,"createdAt":"%s","isCrossRepository":false},{"number":3,"createdAt":"%s","isCrossRepository":true}]\n' \
+    "$(days_ago 9)" "$(days_ago 40)" > "$ST_GH/old.json"
+  TH="$root/old/.git/review-history"
+  local rows=(); while IFS= read -r r; do rows+=("$r"); done < <(rejects o 10)
+  tverdict code-o1.md feat/o1 "${rows[@]:0:5}"; tverdict code-o2.md feat/o2 "${rows[@]:5:5}"
+  touch -t 202612010000 "$TH/code-o1.md"; touch -t 202612030000 "$TH/code-o2.md"
+  tpostmortem 9 '{"file":"a","summary":"s","local_id":null,"author":"fixed"}'; touch -t 202611200000 "$TH/postmortem-pr9.md"
+  # broken: gh fails, and the history cannot be read
+  printf 'HTTP 502\n' > "$ST_GH/broken.err"
+  printf 'x\n' > "$root/broken/.git/review-history"
+
+  ( PATH="$WORK/st-bin:$PATH" ST_GH="$ST_GH" REVIEW_KIT_URL="file://$hub" \
+      bash "$KIT/scripts/review-status.sh" --roots "$root" ) > "$out" 2>&1; local rc=$?
+  assert     "st1: exits 0" test "$rc" -eq 0
+  assert     "st1: names the hub's latest release" grep -qx 'hub latest release: v0.10.0' "$out"
+  assert     "st1: one row per spoke found under the root, none for a plain directory" \
+    sh -c '[ "$(grep -cE "^(old|current|broken) " "$1")" = 3 ] && ! grep -q "^not-a-spoke" "$1"' _ "$out"
+  assert     "st1: a spoke behind with an open sync PR, its age, a due tune and its history dates" \
+    sh -c '[ "$(awk "\$1 == \"old\"" "$1" | tr -s " ")" = "old v0.9.0 (behind) #7 9d due never 2026-12-03 2026-11-20" ]' _ "$out"
+  assert     "st1: a current spoke with no sync PR or history" \
+    sh -c '[ "$(awk "\$1 == \"current\"" "$1" | tr -s " ")" = "current v0.10.0 none not due never none none" ]' _ "$out"
+  assert     "st1: a failed gh call and an unreadable history print unknown" \
+    sh -c '[ "$(awk "\$1 == \"broken\"" "$1" | tr -s " ")" = "broken v0.9.0 (behind) unknown unknown unknown unknown unknown" ]' _ "$out"
+  assert     "st1: one gh call per spoke" \
+    sh -c '[ "$(grep -c "^old " "$1")" = 1 ] && [ "$(grep -c "^current " "$1")" = 1 ] && [ "$(grep -c "^broken " "$1")" = 1 ]' _ "$ST_GH/calls"
+
+  ( PATH="$WORK/st-bin:$PATH" ST_GH="$ST_GH" REVIEW_KIT_URL="file://$WORK/no-such-hub" \
+      bash "$KIT/scripts/review-status.sh" "$root/current" "$root/gone" ) > "$out" 2>&1; rc=$?
+  assert     "st1: an unreachable hub prints unknown, not a release" grep -qx 'hub latest release: unknown' "$out"
+  assert     "st1: spokes named by path; a missing one is a row of unknowns" \
+    sh -c '[ "$2" -eq 0 ] && grep -q "^current *v0.10.0 " "$1" && grep -q "^gone *unknown (no repo) *unknown" "$1"' _ "$out" "$rc"
+  ( bash "$KIT/scripts/review-status.sh" ) > "$out" 2>&1; rc=$?
+  assert     "st1: no spoke is a usage error" test "$rc" -eq 64
+
+  # The sync branch a spoke's workflow overrides is the one looked up.
+  ( PATH="$WORK/st-bin:$PATH" ST_GH="$ST_GH" REVIEW_KIT_URL="file://$hub" REVIEW_SYNC_BRANCH=kit-custom \
+      bash "$KIT/scripts/review-status.sh" "$root/current" ) > "$out" 2>&1
+  assert     "st1: REVIEW_SYNC_BRANCH names the head looked up" grep -q -- '^current pr list --head kit-custom ' "$ST_GH/calls"
+
+  # A stalled hub or gh lookup is cut off, and its cell says unknown.
+  mkdir -p "$WORK/st-hang"
+  # the hung ls-remote is a child of the updater, as git's transport is
+  printf '#!/bin/sh\nif [ "$1" = ls-remote ]; then sleep 60 & echo "$!" >> "%s/hung.pids"; wait; fi\nexec %s "$@"\n' \
+    "$ST_GH" "$(command -v git)" > "$WORK/st-hang/git"
+  chmod +x "$WORK/st-hang/git"; touch "$ST_GH/current.hang"
+  local t0=$SECONDS
+  ( PATH="$WORK/st-hang:$WORK/st-bin:$PATH" ST_GH="$ST_GH" REVIEW_KIT_URL="file://$hub" REVIEW_STATUS_TIMEOUT=2 \
+      bash "$KIT/scripts/review-status.sh" "$root/current" ) > "$out" 2>&1; rc=$?
+  rm "$ST_GH/current.hang"
+  assert     "st1: stalled lookups time out and the table still prints" \
+    sh -c '[ "$2" -eq 0 ] && [ "$3" -lt 30 ] && grep -qx "hub latest release: unknown" "$1" && grep -q "^current *v0.10.0 *unknown *not due" "$1"' \
+    _ "$out" "$rc" "$((SECONDS - t0))"
+  sleep 2
+  assert     "st1: … and leave no process of theirs running" \
+    sh -c '[ -s "$1" ] && while read -r p; do ! kill -0 "$p" 2>/dev/null || exit 1; done < "$1"' _ "$ST_GH/hung.pids"
+  assert_not "st1: … nor any job-control noise in the table" grep -qE 'Terminated|Killed|Done' "$out"
 }
 
 # --- review-lessons.sh ----------------------------------------------------------
@@ -6007,6 +6362,7 @@ test_coderabbit_none_docs() {
 run_tests() {
   local t
   for t in "$@"; do
+    [ -z "${REVIEW_TEST_ONLY:-}" ] || [[ "$t" =~ $REVIEW_TEST_ONLY ]] || continue
     if declare -F "$t" >/dev/null 2>&1; then
       "$t"
     else
@@ -6018,6 +6374,7 @@ run_tests() {
 run_tests \
   test_tracked_review_sources_survive_filter \
   test_nonzero_rc_lens_marked_failed \
+  test_lens_that_ran_no_command_is_failed \
   test_all_lenses_failed_with_output_still_merges \
   test_missing_lens_prompt_is_failed \
   test_rubric_reaches_every_lens_prompt \
@@ -6090,6 +6447,7 @@ run_tests \
   test_sync_current_succeeds_quietly \
   test_sync_behind_opens_one_pr \
   test_sync_updates_the_open_pr \
+  test_sync_stale_pr_fails \
   test_sync_respects_a_declined_pr \
   test_sync_failures_fail_visibly \
   test_sync_failed_or_empty_update_fails \
@@ -6141,6 +6499,12 @@ run_tests \
   test_review_tune_marker_failures_are_reported \
   test_review_tune_docs_name_the_marker \
   test_postmortem_plateau_is_a_hypothesis \
+  test_tune_status_counts_what_a_tune_can_act_on \
+  test_tune_status_reads_each_verdict_of_a_file \
+  test_tune_status_coderabbit_findings \
+  test_tune_status_unreadable_is_unknown \
+  test_tune_status_docs \
+  test_review_status_table \
   test_lessons_plan_dedupes_and_files_nothing \
   test_lessons_failed_lookups_file_nothing \
   test_lessons_file_once \

@@ -6,7 +6,9 @@
 #
 #   ./scripts/review-sync.sh
 #
-# Current: exits 0 with a line naming the version. Behind: runs
+# Current: exits 0 with a line naming the version. Waiting: a sync PR for the
+# latest release is open; exits 0 with its age, and fails once it has waited
+# more than STALE_DAYS (7) days, so a stalled rollout turns the job red. Behind: runs
 # review-update.sh pinned to the latest release on the branch review-kit-sync,
 # force-pushes it, and opens the one PR titled "sync review kit to vX.Y.Z" — or
 # retitles the open one when a newer release lands. It never merges, approves
@@ -16,7 +18,8 @@
 #
 # Every failure exits non-zero, never a green no-op: hub unreachable (1 from
 # --latest-release), no release tag (2), a failed or empty sync, a refused
-# push, a gh failure, and Actions forbidden to create pull requests.
+# push, a gh failure, Actions forbidden to create pull requests, and a sync PR
+# open more than 7 days, retitled or not.
 #
 # Env: REVIEW_KIT_URL (the hub; default: kit-version's, then the public repo),
 # REVIEW_KIT_REPO (owner/name for release notes; default: from a github.com
@@ -32,6 +35,7 @@ main() {
 
 BRANCH="${REVIEW_SYNC_BRANCH:-review-kit-sync}"
 TRAILER="Review-Kit-Sync"
+STALE_DAYS=7
 BODY_MAX=60000   # GitHub rejects a PR body over 65536 characters
 
 TMP="$(mktemp -d)" || { echo "error: no temp dir" >&2; exit 1; }
@@ -102,14 +106,28 @@ DEFAULT="$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2> "
 
 # --- the one sync PR -----------------------------------------------------------
 # A fork can name its branch review-kit-sync too; only this repo's branch counts.
-gh pr list --head "$BRANCH" --state open --json number,title,url,isCrossRepository \
-  --jq '.[] | select(.isCrossRepository | not) | "\(.number)\t\(.title)\t\(.url)"' > "$TMP/open" 2> "$TMP/gh.err" \
+gh pr list --head "$BRANCH" --state open --json number,title,url,isCrossRepository,createdAt \
+  --jq '.[] | select(.isCrossRepository | not) | "\(.number)\t\(.title)\t\(.url)\t\(.createdAt)"' > "$TMP/open" 2> "$TMP/gh.err" \
   || fail "cannot list pull requests (gh pr list): $(first_line "$TMP/gh.err")"
-PR_NUM=""; PR_TITLE=""; PR_URL=""
-[ ! -s "$TMP/open" ] || IFS="$(printf '\t')" read -r PR_NUM PR_TITLE PR_URL < "$TMP/open"
+PR_NUM=""; PR_TITLE=""; PR_URL=""; PR_CREATED=""; AGE_S=0; AGE=""
+[ ! -s "$TMP/open" ] || IFS="$(printf '\t')" read -r PR_NUM PR_TITLE PR_URL PR_CREATED < "$TMP/open"
+if [ -n "$PR_NUM" ]; then
+  AGE_S="$(jq -rn --arg c "$PR_CREATED" '(now - ($c | fromdateiso8601)) | floor' 2>/dev/null)"
+  case "$AGE_S" in
+    ''|*[!0-9-]*) fail "cannot read how long sync PR #$PR_NUM has been open (gh gave createdAt '$PR_CREATED')" ;;
+  esac
+  [ "$AGE_S" -ge 0 ] || AGE_S=0
+  AGE="$((AGE_S / 86400)) day(s)"
+fi
+# stale_or_ok <message> — the message, as a failure once the open PR is over STALE_DAYS old
+stale_or_ok() {
+  [ "$AGE_S" -gt $((STALE_DAYS * 86400)) ] \
+    || done_ok "$1; open $AGE"
+  fail "$1; it has waited $AGE, over $STALE_DAYS days — merge it, or close it to decline $LATEST"
+}
 
 if [ -n "$PR_NUM" ] && [ "$PR_TITLE" = "$TITLE" ]; then
-  done_ok "review kit $LATEST is waiting in sync PR #$PR_NUM ($PR_URL); installed: ${INSTALLED:-${REF:-unknown}}"
+  stale_or_ok "review kit $LATEST is waiting in sync PR #$PR_NUM ($PR_URL); installed: ${INSTALLED:-${REF:-unknown}}"
 fi
 if [ -n "$PR_NUM" ]; then
   # Retitling the open PR force-pushes its branch, so only commits this script
@@ -307,7 +325,7 @@ git checkout -q "$BASE" 2>/dev/null || true
 if [ -n "$PR_NUM" ]; then
   gh pr edit "$PR_NUM" --base "$BASE" --title "$TITLE" --body-file "$TMP/body.md" > /dev/null 2> "$TMP/gh.err" \
     || fail "pushed $BRANCH, but cannot update sync PR #$PR_NUM: $(first_line "$TMP/gh.err")"
-  done_ok "review kit ${INSTALLED:-${REF:-unknown}} is behind $LATEST: updated sync PR #$PR_NUM ($PR_URL)"
+  stale_or_ok "review kit ${INSTALLED:-${REF:-unknown}} is behind $LATEST: updated sync PR #$PR_NUM ($PR_URL)"
 fi
 if ! gh pr create --base "$BASE" --head "$BRANCH" --title "$TITLE" --body-file "$TMP/body.md" \
      > "$TMP/pr" 2> "$TMP/gh.err"; then

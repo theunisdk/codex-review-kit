@@ -186,8 +186,9 @@ Reduce false-positive noise in the Codex review by learning from what we rejecte
 7. Record the tune. Write the marker only when step 1 read every store, none
    of them unread or partly unread, and every approved edit to this repo was
    written. It is written whether you proposed edits, I declined them, or
-   there was nothing to tune: it tells `tdk-2-push-review` that the history
-   up to now has been tuned, so its `review-tune: due` notice clears. A run
+   there was nothing to tune: it tells `./scripts/review.sh --tune-status`,
+   which `tdk-2-push-review` runs, that the history up to now has been
+   tuned, so its `review-tune: due` notice clears. A run
    that stopped early writes none. The marker is an empty file in the review
    history, never committed; its mtime is the time the last tune started.
    Fill in `start` with the value step 1 noted:
