@@ -121,7 +121,9 @@ test encoded the bug — and say which, explicitly.
 If the fixes amount to substantial new code — new logic or a changed
 transaction, authz, or rollout boundary, not mechanical corrections — commit
 them, then run ONE scoped re-review over the fix commits before writing the
-verdict: `./scripts/review.sh <PRE_FIX> --lenses <relevant lenses>`. Not
+verdict: `./scripts/review.sh <PRE_FIX> --lenses <relevant lenses>`. A fix
+that changes a documented limit, response shape, error code or default puts
+`contracts` among those lenses. Not
 `--uncommitted`: once the fixes are committed it reviews nothing
 (`changed_files: 0`). Check the range too: "no changes to review" means
 the fixes are not committed yet, and a failing
